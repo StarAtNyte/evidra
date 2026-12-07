@@ -92,3 +92,35 @@ FMA micro-kernel and edge handling.
 is about 6% faster than OpenBLAS, holdout shapes included. numpy's ~1 µs call overhead flatters
 the smallest shapes, but the 128–256 shapes, where overhead is negligible, still show 1.03–1.07×.
 OpenBLAS stays ahead on large matrices. The result is real but narrow: small matrices on one core.
+
+## Character-level language modelling in numpy (20 s CPU training budget), `examples/charlm`
+
+Metric: bits per character, lower is better. The training text is about 1.5 MB of Python
+standard-library source. Validation and holdout are 12 files each, disjoint from training. The
+evaluator computes the bits itself from normalized, causal per-position distributions.
+
+| bits/char | validation | holdout | fresh: 12 numpy source files (never in any split) |
+|---|---|---|---|
+| baseline (order-3 Kneser-Ney) | 2.529 | 2.812 | 3.008 |
+| gzip -9 | 2.878 | 2.612 | 2.590 |
+| xz -9 primed with the training text | 1.921 | 1.795 | 1.960 |
+| **Evidra champion p0021** | **1.586** | **1.522** | **1.653** |
+
+Evidra reached this in 21 attempts for $1.82, mostly Haiku-routed. The model
+(`charlm_p0021_model.py`) is a learned logit-linear mixture (product of experts) over:
+- sparse modified Kneser-Ney orders 0–8 with count-confidence shrinkage;
+- a match model;
+- within-file adaptive caches that use the global KN estimate as a Dirichlet prior;
+- an identifier-prefix cache;
+- a 9-gram corpus match model;
+- dynamic evaluation (online updates of the mixer weights while scoring).
+
+Three of its lineage steps tested **director hypotheses**:
+- h01: dynamic evaluation;
+- h02: Dirichlet-prior caches;
+- h05: an identifier-token cache.
+
+**Verdict:** under a 20-second numpy budget, it beats xz primed with the same training text
+by about 0.3 bits/char on validation, holdout and an unseen codebase. It is a strong
+classical-plus-learned compressor-style model. It is not compared here to PAQ or cmix, which
+use far more compute.

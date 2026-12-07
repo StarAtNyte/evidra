@@ -25,6 +25,19 @@ evidra apply my-task                         # write the champion back into heur
 The default agent is Claude Code in headless mode (`claude -p`), which must be logged in. Codex
 (`--agent codex`) and any shell command (`agent.kind = "command"`) also work.
 
+## Results so far
+
+Real runs on small CPU-only challenges, each checked on data the search never saw. See
+[docs/results](docs/results/README.md).
+
+| challenge | result | spend |
+|---|---|---|
+| Circle packing, n=26 | **2.6359830848**, the best known, exact-arithmetic valid; above AlphaEvolve's 2.63586 | $0.76 |
+| Single-core SGEMM, sizes up to 256 | **1.06× single-thread OpenBLAS** (12 shapes including holdout); loses at 512³ | $3.3 |
+| Char-level LM in numpy, 20 s budget | **1.52–1.65 bits/char**, beating xz primed with the training text by about 0.3 on every split | $1.8 |
+| Online bin packing (Weibull) | beats the 2025 ab-WorstFit heuristic at n=1000 (significant), not at n=5000 | $2.9 |
+| Control arm, independent sampling | found nothing on bin packing in 30 attempts | $1.3 |
+
 ## A task
 
 A task is a directory with `task.json`, the editable program files, and an evaluator:
