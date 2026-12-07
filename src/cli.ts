@@ -40,6 +40,7 @@ Usage: evidra <command> [dir] [options]          (dir defaults to .)
       --fresh                     discard existing state first
   status [dir]                  dashboard snapshot
   watch [dir]                   live dashboard of a run in another terminal
+  gui [dir] [--port N]          local web workbench on 127.0.0.1 (default port 4173)
   report [dir]                  write a self-contained HTML report
   show <id> [dir]               print a program, its prompt and verdict
   apply [id] [dir]              copy a program (default: champion) into the task files
@@ -159,6 +160,13 @@ async function main(): Promise<void> {
       const tick = () => { if (ws.hasState()) draw(render(ws.load(), ws.task, undefined, `watching ${ws.home} · Ctrl-C to exit`)); };
       tick();
       setInterval(tick, 1500);
+      return;
+    }
+    case "gui": {
+      const { startGui } = await import("./gui/server.js");
+      const port = num(args.flags.port, "port") ?? 4173;
+      await startGui(rest[0] ?? ".", { port });
+      console.log(`evidra gui: http://127.0.0.1:${port}/  (Ctrl-C to quit)`);
       return;
     }
     case "report": {
