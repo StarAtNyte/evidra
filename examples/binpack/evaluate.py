@@ -47,9 +47,10 @@ def main() -> None:
     from heuristic import priority  # noqa: E402
 
     if args.split == "train":
-        specs = [(seed, 1000) for seed in range(120)]
-    else:  # unseen seeds and a larger size the agent never sees
-        specs = [(10_000 + seed, 1000) for seed in range(100)] + [(20_000 + seed, 5000) for seed in range(5)]
+        # mixed sizes so a heuristic must generalize across scale, not fit n=1000
+        specs = [(seed, 1000) for seed in range(100)] + [(5_000 + seed, 5000) for seed in range(12)]
+    else:  # unseen seeds, plus a size (n=10000) the search never evaluates on
+        specs = [(10_000 + seed, 1000) for seed in range(60)] + [(20_000 + seed, 5000) for seed in range(12)] + [(30_000 + seed, 10000) for seed in range(4)]
     units = {}
     started = time.time()
     for seed, n in specs:
