@@ -1,0 +1,25 @@
+{
+  "name": "char-lm-python-source",
+  "goal": "Design a character-level language model, in pure numpy, that reaches the lowest bits per character on unseen Python source files after 20 seconds of single-core training. Any architecture is allowed. See README.md for the contract.",
+  "files": ["model.py"],
+  "context": ["README.md"],
+  "evaluate": "python3 evaluate.py --split train",
+  "holdout": "python3 evaluate.py --split holdout",
+  "direction": "minimize",
+  "timeoutSec": 120,
+  "limits": { "threads": 1, "memoryMb": 2048 },
+  "references": { "order-3 Kneser-Ney baseline": 2.5286, "gzip -9 per file": 2.8782, "xz -9 per file": 2.9369, "xz -9 primed with train text": 1.9209 },
+  "strategy": "evolve",
+  "agent": { "kind": "claude", "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], "timeoutSec": 900, "effort": "medium" },
+  "search": { "islands": 2, "migrateEvery": 6, "confidence": 0.9 },
+  "literature": { "queries": [
+    "character-level language model small data",
+    "context mixing compression PAQ cmix",
+    "prediction by partial matching PPM escape estimation",
+    "Kneser-Ney smoothing character n-gram",
+    "dynamic evaluation neural language model",
+    "tiny recurrent neural network compression NNCP",
+    "efficient small language model architecture CPU",
+    "source code language modeling n-gram cache"
+  ] }
+}
