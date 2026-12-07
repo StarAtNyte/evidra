@@ -105,7 +105,8 @@ from the literature are each tried before any is repeated.
 
 ## Commands
 
-`init`, `research`, `run`, `status`, `watch` (live dashboard from another terminal), `report`,
+`init`, `research`, `run`, `status`, `tui` (interactive dashboard: browse attempts, diffs and
+prompts; start, stop and steer runs; `watch` is an alias), `report`,
 `show <id>`, `apply [id]`, `compare`. Run `evidra --help` for the options.
 
 ## State

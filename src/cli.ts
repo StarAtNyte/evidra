@@ -11,6 +11,7 @@ import { writeReport } from "./report.js";
 import { pairedBootstrap } from "./stats.js";
 import { programById, Workspace } from "./store.js";
 import { draw, render } from "./tui.js";
+import { runApp } from "./tui-app.js";
 import type { State, Strategy } from "./types.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,7 +40,8 @@ Usage: evidra <command> [dir] [options]          (dir defaults to .)
       --tui                       live dashboard instead of log lines
       --fresh                     discard existing state first
   status [dir]                  dashboard snapshot
-  watch [dir]                   live dashboard of a run in another terminal
+  tui [dir]                     interactive dashboard: browse attempts, diffs, prompts; start, stop, steer
+  watch [dir]                   alias of tui
   gui [dir] [--port N]          local web workbench on 127.0.0.1 (default port 4173)
   report [dir]                  write a self-contained HTML report
   show <id> [dir]               print a program, its prompt and verdict
@@ -155,12 +157,10 @@ async function main(): Promise<void> {
       console.log(render(state, ws.task));
       return;
     }
+    case "tui":
     case "watch": {
-      const ws = open(rest[0]);
-      const tick = () => { if (ws.hasState()) draw(render(ws.load(), ws.task, undefined, `watching ${ws.home} · Ctrl-C to exit`)); };
-      tick();
-      setInterval(tick, 1500);
-      return;
+      await runApp(rest[0] ?? ".", stateDir);
+      process.exit(0);
     }
     case "gui": {
       const { startGui } = await import("./gui/server.js");

@@ -5,6 +5,7 @@ import { fmt } from "./prompt.js";
 import { routeTable } from "./router.js";
 import { familyStats } from "./search.js";
 import { better, sparkline } from "./stats.js";
+import { truncate } from "./tui-kit.js";
 import type { Program, State, TaskConfig } from "./types.js";
 
 const c = {
@@ -78,7 +79,7 @@ export function render(state: State, task: TaskConfig, width = process.stdout.co
     out.push(`${mark} ${text.slice(0, Math.max(40, Math.min(width, 110) - 2))}`);
   }
   if (footer) out.push(line, c.dim(footer));
-  return out.join("\n");
+  return out.map((text) => truncate(text, width)).join("\n");
 }
 
 /** Redraw in place on a TTY. */
