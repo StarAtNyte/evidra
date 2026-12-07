@@ -142,3 +142,21 @@ export function loadTask(dir: string): TaskConfig {
 export function programById(state: State, id: string | undefined): Program | undefined {
   return id ? state.programs.find((program) => program.id === id) : undefined;
 }
+
+export interface SteerNote { t: string; text: string }
+
+/** Operator guidance for the search; every prompt shows the latest notes. */
+export function steer(ws: Workspace, text: string): void {
+  const clean = text.trim().slice(0, 2000);
+  if (!clean) return;
+  mkdirSync(ws.home, { recursive: true });
+  appendFileSync(join(ws.home, "steer.jsonl"), `${JSON.stringify({ t: new Date().toISOString(), text: clean })}\n`);
+}
+
+export function readSteer(ws: Workspace, last = 6): SteerNote[] {
+  const path = join(ws.home, "steer.jsonl");
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).flatMap((line) => {
+    try { return [JSON.parse(line) as SteerNote]; } catch { return []; }
+  }).slice(-last);
+}

@@ -7,7 +7,7 @@ import { buildPrompt, codeBlock, fmt } from "./prompt.js";
 import { pickModel, recordOutcome } from "./router.js";
 import { migrate, nearest, plan } from "./search.js";
 import { better, pairedBootstrap } from "./stats.js";
-import { programById, type Workspace } from "./store.js";
+import { programById, readSteer, type Workspace } from "./store.js";
 import type { EvalResult, Program, State, Strategy } from "./types.js";
 
 export const STRATEGIES: Strategy[] = ["evolve", "greedy", "independent"];
@@ -110,7 +110,8 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   const cards = state.strategy === "independent" ? [] : loadCards(ws);
   const card = p.mode === "explore" ? nextCard(cards, state.cardUsage ?? {}) : undefined;
   if (card) (state.cardUsage ??= {})[card.name] = (state.cardUsage[card.name] ?? 0) + 1;
-  const prompt = buildPrompt(task, state, p, (id) => ws.readProgram(id), cards, card);
+  const steering = state.strategy === "independent" ? [] : readSteer(ws).map((note) => note.text);
+  const prompt = buildPrompt(task, state, p, (id) => ws.readProgram(id), cards, card, steering);
   const programId = uniqueId(state, iteration);
   p.parent.children++;
   if (p.second) p.second.children++;

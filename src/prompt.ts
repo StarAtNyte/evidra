@@ -10,12 +10,15 @@ const MODE_TEXT: Record<string, string> = {
   independent: "Write the best program you can for this task, starting from the given baseline.",
 };
 
-export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProgram: (id: string) => Record<string, string>, cards: Card[] = [], card?: Card): string {
+export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProgram: (id: string) => Record<string, string>, cards: Card[] = [], card?: Card, steering: string[] = []): string {
   const maximize = task.direction === "maximize";
   const out: string[] = [];
   out.push(`# Task: ${task.name}`, "", task.goal.trim(), "");
   out.push(`Metric: \`score\`, to be ${maximize ? "MAXIMIZED" : "MINIMIZED"}. Editable files: ${task.files.map((f) => `\`${f}\``).join(", ")}.`);
   if (task.context?.length) out.push(`Read-only context files in this directory: ${task.context.map((f) => `\`${f}\``).join(", ")}.`);
+  if (steering.length) {
+    out.push("", "## Guidance from the researcher running this search (follow it unless it conflicts with the rules)", ...steering.map((text) => `- ${text}`));
+  }
   out.push("", `## This attempt: ${MODE_TEXT[plan.mode]}`, "");
   if (card) {
     out.push(`Apply this technique from the literature review (adapt it; do not force it if it cannot fit, then pick the closest sound variant):`,
