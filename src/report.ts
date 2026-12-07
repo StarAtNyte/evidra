@@ -44,7 +44,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:36px 0 10px}h3{font-si
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .tile{background:var(--surface-2);border-radius:8px;padding:12px 14px}.tile b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.tile span{color:var(--text-secondary);font-size:12px}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--grid);vertical-align:top}th{color:var(--text-secondary);font-weight:500}
-td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th.n,td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 pre{background:var(--surface-2);padding:12px;border-radius:8px;overflow:auto;font-size:12px;max-height:520px}
 .chart{position:relative}svg text{fill:var(--text-secondary);font-size:11px}
 .legend{display:flex;gap:16px;font-size:12px;color:var(--text-secondary);margin:6px 0}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
@@ -88,16 +88,27 @@ ${[...state.programs].reverse().map((p) => `<tr><td>${p.champion ? '<span class=
 function chart(state: State, maximize: boolean, references: Record<string, number>): string {
   const points = state.programs.filter((p) => p.status === "ok" && p.score !== undefined);
   if (!points.length) return "<p class=muted>No valid programs yet.</p>";
-  const W = 1000, H = 320, L = 64, R = 16, T = 12, B = 32;
-  const xs = state.programs.map((p) => p.iteration);
-  const maxX = Math.max(1, ...xs);
-  const values = [...points.map((p) => p.score!), ...Object.values(references)];
-  let lo = Math.min(...values), hi = Math.max(...values);
-  if (lo === hi) { lo -= 1; hi += 1; }
-  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  const W = 1000, H = 340, L = 72, R = 16, T = 14, B = 40;
+  const maxX = Math.max(1, ...state.programs.map((p) => p.iteration));
+  // Focus the y-range on where the search is happening: an early baseline far below the action
+  // would otherwise flatten everything into a line. Points outside are pinned to the edge.
+  const attempts = points.filter((p) => p.mode !== "baseline").map((p) => p.score!);
+  const champs = points.filter((p) => p.champion && p.mode !== "baseline").map((p) => p.score!);
+  const worse = (a: number, b: number) => (maximize ? a < b : a > b);
+  const sorted = [...attempts].sort((a, b) => (maximize ? a - b : b - a)); // worst → best
+  const floor = sorted.length >= 5 ? sorted[Math.floor(sorted.length * 0.2)] : undefined;
+  const focus = [...(floor !== undefined ? sorted.filter((s) => !worse(s, floor)) : attempts), ...champs, ...Object.values(references)];
+  const all = focus.length ? focus : points.map((p) => p.score!);
+  let lo = Math.min(...all), hi = Math.max(...all);
+  if (lo === hi) { lo -= Math.abs(lo) * 0.01 || 1; hi += Math.abs(hi) * 0.01 || 1; }
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const clamp = (v: number) => Math.min(hi, Math.max(lo, v));
   const x = (i: number) => L + (i / maxX) * (W - L - R);
-  const y = (v: number) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4);
+  const y = (v: number) => T + (1 - (clamp(v) - lo) / (hi - lo)) * (H - T - B);
+  const yTicks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4);
+  const xStep = Math.max(1, Math.ceil(maxX / 8));
+  const xTicks = Array.from({ length: Math.floor(maxX / xStep) + 1 }, (_, i) => i * xStep);
+
   let best: number | undefined;
   const steps: string[] = [];
   for (const p of state.programs) {
@@ -108,12 +119,34 @@ function chart(state: State, maximize: boolean, references: Record<string, numbe
     }
   }
   if (best !== undefined) steps.push(`L${x(maxX).toFixed(1)},${y(best).toFixed(1)}`);
-  const dots = points.map((p) => `<circle cx="${x(p.iteration).toFixed(1)}" cy="${y(p.score!).toFixed(1)}" r="${p.champion ? 5 : 4}" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/><circle cx="${x(p.iteration).toFixed(1)}" cy="${y(p.score!).toFixed(1)}" r="10" fill="transparent" data-tip="${esc(`${p.id} · ${p.mode} · ${p.family}\nscore ${fmt(p.score)}\n${p.delta || p.idea}\n${p.verdict}`)}"/>`).join("");
-  const refs = Object.entries(references).map(([name, v]) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--ref)" stroke-dasharray="4 4"/><text x="${W - R}" y="${y(v) - 4}" text-anchor="end">${esc(name)} ${fmt(v)}</text>`).join("");
-  return `<div class="legend"><span><i style="background:var(--series-1)"></i>attempt (valid)</span><span><i style="background:var(--series-2);border-radius:2px;height:3px;vertical-align:3px"></i>champion so far</span></div>
+
+  const dots = points.map((p) => {
+    const off = p.score! < lo || p.score! > hi;
+    const cx = x(p.iteration).toFixed(1), cy = y(p.score!).toFixed(1);
+    const tip = esc(`${p.id} · ${p.mode}${p.model ? ` · ${p.model}` : ""} · ${p.family}\nscore ${fmt(p.score)}${off ? " (off the focused range)" : ""}\n${p.delta || p.idea}\n${p.verdict}`);
+    const mark = off
+      ? `<path d="M${cx},${Number(cy) + (Number(cy) > H / 2 ? -1 : 1)} l-5,${Number(cy) > H / 2 ? 8 : -8} h10 z" fill="var(--text-secondary)"/>`
+      : `<circle cx="${cx}" cy="${cy}" r="${p.champion ? 5.5 : 4}" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>`;
+    return `${mark}<circle cx="${cx}" cy="${cy}" r="11" fill="transparent" data-tip="${tip}"/>`;
+  }).join("");
+
+  // Reference lines; labels alternate sides when they would collide.
+  const refEntries = Object.entries(references).sort((a, b) => y(a[1]) - y(b[1]));
+  let lastY = -Infinity, side = 0;
+  const refs = refEntries.map(([name, v]) => {
+    const yy = y(v);
+    side = yy - lastY < 14 ? 1 - side : 0;
+    lastY = yy;
+    const tx = side ? L + 6 : W - R;
+    return `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--ref)" stroke-dasharray="4 4"/><text x="${tx}" y="${yy - 5}" text-anchor="${side ? "start" : "end"}">${esc(name)} ${fmt(v)}</text>`;
+  }).join("");
+  const offNote = points.some((p) => p.score! < lo || p.score! > hi) ? `<span>▲▼ off the focused range (hover for value)</span>` : "";
+
+  return `<div class="legend"><span><i style="background:var(--series-1)"></i>attempt (valid)</span><span><i style="background:var(--series-2);border-radius:2px;height:3px;vertical-align:3px"></i>champion so far</span><span><i style="background:none;border-top:2px dashed var(--ref);border-radius:0;height:0;vertical-align:3px"></i>reference</span>${offNote}</div>
 <div class="chart"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Score per attempt with champion line">
-${ticks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${fmt(t)}</text>`).join("")}
-<text x="${(W + L) / 2}" y="${H - 6}" text-anchor="middle">iteration</text>${refs}
+${yTicks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${fmt(t)}</text>`).join("")}
+${xTicks.map((t) => `<text x="${x(t)}" y="${H - B + 16}" text-anchor="middle">${t}</text>`).join("")}
+<text x="${(W + L) / 2}" y="${H - 4}" text-anchor="middle">iteration</text>${refs}
 <path d="${steps.join("")}" fill="none" stroke="var(--series-2)" stroke-width="2"/>${dots}</svg><div id="tip"></div></div>
 <script>
 const tip=document.getElementById('tip'),box=tip.parentElement;

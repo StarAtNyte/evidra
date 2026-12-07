@@ -42,7 +42,10 @@ export function render(state: State, task: TaskConfig, width = process.stdout.co
     (champ.holdout !== undefined ? `  holdout ${fmt(champ.holdout)}` : ""));
   const refs = Object.entries(task.references ?? {}).map(([name, value]) => `${name} ${fmt(value)}`).join("  ");
   if (refs) out.push(c.dim(`reference  ${refs}`));
-  out.push(`progress ${c.cyan(sparkline(bestSoFar(state, maximize), 50))}`);
+  const curve = bestSoFar(state, maximize).map((v) => (maximize ? v : -v)); // taller = better
+  const inflight = Math.max(0, state.iteration - attempts.length);
+  const mins = Math.round((Date.parse(state.updatedAt) - Date.parse(state.startedAt)) / 60000);
+  out.push(`progress ${c.cyan(sparkline(curve, 50))}  ${c.dim(`taller is better · ${mins} min · ${inflight} in flight`)}`);
   out.push(`attempts ${attempts.length}  ${c.green(`valid ${count("ok")}`)}  ${c.yellow(`dup ${count("duplicate")}`)}  ${c.red(`invalid ${count("invalid")}  agent-err ${count("agent_error")}`)}  champions ${attempts.filter((p) => p.champion).length}  cost $${state.costUsd.toFixed(2)}`);
 
   const families = familyStats(state, maximize).slice(0, 8);
