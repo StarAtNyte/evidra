@@ -15,11 +15,11 @@ export interface AgentRun {
   files: Record<string, string>;
 }
 
-export async function runAgent(ws: Workspace, config: AgentConfig, model: string | undefined, prompt: string, start: Record<string, string>): Promise<AgentRun> {
+export async function runAgent(ws: Workspace, config: AgentConfig, model: string | undefined, prompt: string, start: Record<string, string>, carry: Record<string, string> = {}): Promise<AgentRun> {
   const work = mkdtempSync(join(tmpdir(), "evidra-agent-"));
   const timeout = config.timeoutSec ?? 600;
   try {
-    ws.agentWorkdir(work, start);
+    ws.agentWorkdir(work, { ...carry, ...start });
     const promptFile = join(work, ".evidra-prompt.md");
     writeFileSync(promptFile, prompt);
     let costUsd: number | undefined;

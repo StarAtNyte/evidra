@@ -38,6 +38,10 @@ export interface TaskConfig {
   /** Evaluator command. Runs in a scratch copy of the task dir; last stdout line is JSON
    *  {"score": number, "units"?: {id: number}, "info"?: {...}}. */
   evaluate: string;
+  /** State files a program may write while being evaluated (e.g. "solution.json"). They are
+   *  carried to its children's evaluations, so construction searches accumulate compute across
+   *  generations instead of restarting cold. The evaluator still validates every output. */
+  carry?: string[];
   /** Hidden evaluator over data the agent never sees. Gates champion updates. */
   holdout?: string;
   direction: Direction;
@@ -127,6 +131,8 @@ export interface State {
 
 export interface EvalResult {
   ok: boolean;
+  /** Carry files the program wrote (see TaskConfig.carry). */
+  carry?: Record<string, string>;
   score?: number;
   units?: Record<string, number>;
   info?: Record<string, unknown>;

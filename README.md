@@ -75,6 +75,20 @@ evidra compare my-task my-task --against .evidra-indep
 
 and you will see whether the search earns its keep on your problem.
 
+## State carry-over (construction problems)
+
+For problems where the program builds a construction (a packing, a schedule, a design), set
+`"carry": ["solution.json"]`. The file a program writes during evaluation is passed to its
+children's evaluations. Compute then accumulates across generations instead of each
+generation restarting cold, which is the difference between a plateau and the best-known
+result on circle packing. The evaluator still validates every output.
+
+## Resource limits
+
+`"limits": {"threads": 2, "memoryMb": 4096, "nice": 10, "maxLoadPerCore": 1.25}` are the
+defaults. Evaluators and agents run niced with BLAS and OpenMP threads capped, evaluators get a
+memory cap, and new attempts wait while the machine's load average is high.
+
 ## Model routing
 
 You list the models; Evidra learns who does what. Each role (refine, explore, crossover, repair)

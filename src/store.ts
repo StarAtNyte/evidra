@@ -71,6 +71,23 @@ export class Workspace {
     return out;
   }
 
+  readCarry(id: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const file of this.task.carry ?? []) {
+      const path = join(this.programDir(id), "carry", file);
+      if (existsSync(path)) out[file] = readFileSync(path, "utf8");
+    }
+    return out;
+  }
+
+  writeCarry(id: string, files: Record<string, string> | undefined): void {
+    for (const [file, text] of Object.entries(files ?? {})) {
+      const path = join(this.programDir(id), "carry", file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+  }
+
   writeProgram(id: string, files: Record<string, string>): void {
     for (const [file, text] of Object.entries(files)) {
       const path = join(this.programDir(id), file);

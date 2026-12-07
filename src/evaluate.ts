@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runShell, tail, threadEnv } from "./process.js";
@@ -6,12 +6,12 @@ import type { Workspace } from "./store.js";
 import type { EvalResult } from "./types.js";
 
 /** Evaluate program files with the task's evaluator (or its holdout) in a scratch copy. */
-export async function evaluate(ws: Workspace, files: Record<string, string>, which: "evaluate" | "holdout" = "evaluate"): Promise<EvalResult> {
+export async function evaluate(ws: Workspace, files: Record<string, string>, which: "evaluate" | "holdout" = "evaluate", carryIn: Record<string, string> = {}): Promise<EvalResult> {
   const command = ws.task[which];
   if (!command) return { ok: false, error: `no ${which} command`, ms: 0 };
   const scratch = mkdtempSync(join(tmpdir(), "evidra-eval-"));
   try {
-    ws.materialize(scratch, files);
+    ws.materialize(scratch, { ...carryIn, ...files });
     const limits = ws.task.limits ?? {};
     const memory = limits.memoryMb ?? 4096;
     const wrapped = memory > 0 ? `ulimit -v ${Math.floor(memory * 1024)} 2>/dev/null; ${command}` : command;
@@ -21,7 +21,12 @@ export async function evaluate(ws: Workspace, files: Record<string, string>, whi
     if (run.code !== 0 || !parsed) {
       return { ok: false, error: `exit ${run.code}: ${tail(run.stderr || run.stdout, 15)}`, ms: run.ms };
     }
-    return { ...parsed, ms: run.ms };
+    const carry: Record<string, string> = {};
+    for (const file of ws.task.carry ?? []) {
+      const path = join(scratch, file);
+      if (existsSync(path) && statSync(path).size <= 4_000_000) carry[file] = readFileSync(path, "utf8");
+    }
+    return { ...parsed, carry, ms: run.ms };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

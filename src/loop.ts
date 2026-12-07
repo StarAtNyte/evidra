@@ -93,6 +93,7 @@ async function runBaseline(ws: Workspace, state: State): Promise<State> {
     verdict: "baseline", champion: true, children: 0, evalMs: result.ms, createdAt: new Date().toISOString(),
   };
   ws.writeProgram(program.id, files);
+  ws.writeCarry(program.id, result.carry);
   state.programs.push(program);
   state.baselineId = program.id;
   state.championId = program.id;
@@ -111,6 +112,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   const role = p.mode === "baseline" ? "refine" : p.mode;
   const route = pickModel(state, agentConfig, role, iteration);
   const startFiles = ws.readProgram(p.parent.id);
+  const carryIn = state.strategy === "independent" ? {} : ws.readCarry(p.parent.id);
   const cards = state.strategy === "independent" ? [] : loadCards(ws);
   const card = p.mode === "explore" ? nextCard(cards, state.cardUsage ?? {}) : undefined;
   if (card) (state.cardUsage ??= {})[card.name] = (state.cardUsage[card.name] ?? 0) + 1;
@@ -121,8 +123,9 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   if (p.second) p.second.children++;
 
   const agentStart = Date.now();
-  const { outcome, files: agentFiles } = await runAgent(ws, agentConfig, route.model, prompt, startFiles);
+  const { outcome, files: agentFiles } = await runAgent(ws, agentConfig, route.model, prompt, startFiles, carryIn);
   let files = agentFiles;
+  let lastCarry: Record<string, string> | undefined;
   const program: Program = {
     id: programId, iteration, parent: p.parent.id, second: p.second?.id, island: p.island, mode: p.mode,
     model: route.model, routed: route.reason,
@@ -136,10 +139,10 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
     program.status = "agent_error";
     program.error = outcome.error;
     program.verdict = "agent failed";
-  } else if (state.strategy !== "independent" && isNearDuplicate(ws, state, program, files)) {
+  } else if (state.strategy !== "independent" && !task.carry?.length && isNearDuplicate(ws, state, program, files)) {
     program.status = "duplicate";
   } else {
-    let result = await evaluate(ws, files);
+    let result = await evaluate(ws, files, "evaluate", carryIn);
     if (!result.ok && agentConfig.repair !== false) {
       const repair = pickModel(state, agentConfig, "repair", iteration);
       const fix = await runAgent(ws, agentConfig, repair.model, repairPrompt(task.name, files, result.error ?? ""), files);
@@ -147,7 +150,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
       program.costUsd = (program.costUsd ?? 0) + (fix.outcome.costUsd ?? 0);
       let fixed = false;
       if (fix.outcome.ok) {
-        const retry = await evaluate(ws, fix.files);
+        const retry = await evaluate(ws, fix.files, "evaluate", carryIn);
         if (retry.ok) { files = fix.files; result = retry; program.repaired = true; fixed = true; }
       }
       recordOutcome(state, "repair", repair.model, fixed, fix.outcome.costUsd);
@@ -158,6 +161,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
       program.error = result.error;
       program.verdict = "evaluator rejected the program";
     } else {
+      lastCarry = result.carry;
       program.score = result.score;
       program.units = result.units;
       program.info = result.info;
@@ -171,6 +175,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
     }
   }
   ws.writeProgram(program.id, { ...files, "evidra-prompt.md": prompt });
+  if (program.status === "ok") ws.writeCarry(program.id, lastCarry);
   state.programs.push(program);
 
   if (program.status === "ok") {

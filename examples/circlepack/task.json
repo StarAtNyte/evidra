@@ -1,14 +1,46 @@
 {
   "name": "circle-packing-26",
   "goal": "Maximize the sum of radii of 26 non-overlapping circles packed in the unit square. The program outputs a construction; using numerical optimization inside pack() is expected. See README.md.",
-  "files": ["circles.py"],
-  "context": ["README.md"],
+  "files": [
+    "circles.py"
+  ],
+  "carry": [
+    "solution.json"
+  ],
+  "context": [
+    "README.md"
+  ],
   "evaluate": "python3 evaluate.py",
   "direction": "maximize",
   "timeoutSec": 150,
-  "references": { "AlphaEvolve 2025": 2.63586, "best known 2025": 2.635983 },
+  "references": {
+    "AlphaEvolve 2025": 2.63586,
+    "best known 2025": 2.635983
+  },
   "strategy": "evolve",
-  "agent": { "kind": "claude", "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], "timeoutSec": 900, "effort": "medium", "allowShell": true },
-  "search": { "islands": 2, "migrateEvery": 6 },
-  "literature": { "queries": ["circle packing unit square sum of radii", "AlphaEvolve circle packing"] }
+  "agent": {
+    "kind": "claude",
+    "models": [
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5",
+      "claude-opus-5-5"
+    ],
+    "timeoutSec": 900,
+    "effort": "medium",
+    "allowShell": true
+  },
+  "search": {
+    "islands": 2,
+    "migrateEvery": 6
+  },
+  "literature": {
+    "queries": [
+      "circle packing unit square sum of radii",
+      "AlphaEvolve circle packing"
+    ]
+  },
+  "limits": {
+    "threads": 1,
+    "memoryMb": 2048
+  }
 }

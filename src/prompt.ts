@@ -30,6 +30,9 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
 
   out.push(`## Parent program ${plan.parent.id} (score ${fmt(plan.parent.score)}, family ${plan.parent.family})`);
   out.push("Its files are already in the current directory; edit them in place.");
+  if (task.carry?.length) {
+    out.push(`State carried between generations: ${task.carry.map((f) => `\`${f}\``).join(", ")}. When your program is evaluated, the parent's copy is present in its working directory. Warm-starting from it is allowed and encouraged (compute accumulates across generations), and your program should write its improved state back to the same file(s). The evaluator re-validates every output, so a carried state never counts unless it is valid. The parent's copy is in this directory for you to inspect.`);
+  }
   const siblings = state.programs.filter((q) => q.parent === plan.parent.id || q.second === plan.parent.id);
   if (siblings.length && plan.mode !== "independent") {
     out.push("", `### Already tried from this parent (${siblings.length}). Do NOT repeat these; build something different.`);
