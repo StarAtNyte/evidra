@@ -77,6 +77,8 @@ ${routeTable(state).map((r) => `<tr><td>${esc(r.role)}</td><td>${esc(r.model)}</
 ${cards.length ? `<h2>Literature cards</h2><table><tr><th>technique</th><th>mechanism</th><th class="n">tried</th></tr>
 ${cards.map((card) => `<tr><td><a href="${esc(card.source)}">${esc(card.name)}</a><br><span class="muted">${esc(card.family)}</span></td><td>${esc(card.mechanism)}</td><td class="n">${state.cardUsage?.[card.name] ?? 0}</td></tr>`).join("")}</table>
 ${existsSync(reviewPath) ? `<details><summary>Full review</summary><pre>${esc(readFileSync(reviewPath, "utf8"))}</pre></details>` : ""}` : ""}
+${state.hypotheses?.length ? `<h2>Research agenda</h2><table><tr><th>id</th><th>hypothesis</th><th>predicted</th><th>verdict</th><th>tests</th></tr>
+${state.hypotheses.map((h) => `<tr><td>${esc(h.id)}</td><td>${esc(h.text)}<br><span class="muted">${esc(h.rationale)}</span></td><td>${esc(h.prediction)}</td><td>${esc(h.status)}</td><td>${esc(h.tests.join(", "))}</td></tr>`).join("")}</table>` : ""}
 ${state.lessons.length ? `<h2>Lessons</h2><ul>${state.lessons.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}
 <h2>Champion code</h2>${code}
 <h2>All attempts</h2>

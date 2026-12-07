@@ -12,7 +12,7 @@
 import { rng } from "./stats.js";
 import type { AgentConfig, Mode, State } from "./types.js";
 
-export type Role = Exclude<Mode, "baseline"> | "repair";
+export type Role = Exclude<Mode, "baseline"> | "repair" | "director";
 
 export interface Routing {
   /** Restrict a role to these models (still learned among them). Optional. */

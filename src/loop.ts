@@ -3,6 +3,7 @@ import { closeSync, existsSync, openSync, readFileSync, rmSync, writeSync } from
 import { DEFAULT_AGENT, runAgent } from "./agent.js";
 import { evaluate } from "./evaluate.js";
 import { waitForLoad } from "./process.js";
+import { direct, directorDue, nextHypothesis, recordTest } from "./director.js";
 import { loadCards, nextCard } from "./literature.js";
 import { buildPrompt, codeBlock, fmt } from "./prompt.js";
 import { pickModel, recordOutcome } from "./router.js";
@@ -51,11 +52,24 @@ export async function runLoop(ws: Workspace, options: RunOptions): Promise<State
       reached(champion(state).score!) ||
       (options.budgetUsd !== undefined && state.costUsd >= options.budgetUsd);
 
+    let directing = false;
     const worker = async () => {
       while (state.iteration < target && !stop()) {
         const waited = await waitForLoad(ws.task.limits?.maxLoadPerCore ?? 1.25, 600, options.signal);
         if (waited > 5000) options.onChange?.(state, `waited ${Math.round(waited / 1000)}s for system load to drop`);
         if (state.iteration >= target || stop()) break;
+        if (!directing && directorDue(state, ws.task.search?.directorEvery ?? 8)) {
+          directing = true;
+          try {
+            const agent = ws.task.agent ?? DEFAULT_AGENT;
+            const result = await direct(ws, state, agent, state.iteration);
+            state.costUsd += result.costUsd ?? 0;
+            emit(result.error ? `director failed: ${result.error.split("\n")[0]}` : `director proposed ${result.added} hypotheses`);
+          } finally {
+            directing = false;
+          }
+          if (state.iteration >= target || stop()) break;
+        }
         const iteration = ++state.iteration;
         let program: Program;
         try {
@@ -114,10 +128,12 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   const startFiles = ws.readProgram(p.parent.id);
   const carryIn = state.strategy === "independent" ? {} : ws.readCarry(p.parent.id);
   const cards = state.strategy === "independent" ? [] : loadCards(ws);
-  const card = p.mode === "explore" ? nextCard(cards, state.cardUsage ?? {}) : undefined;
+  // Explore attempts test the director's open hypotheses first, then literature cards.
+  const hypothesis = p.mode === "explore" ? nextHypothesis(state) : undefined;
+  const card = p.mode === "explore" && !hypothesis ? nextCard(cards, state.cardUsage ?? {}) : undefined;
   if (card) (state.cardUsage ??= {})[card.name] = (state.cardUsage[card.name] ?? 0) + 1;
   const steering = state.strategy === "independent" ? [] : readSteer(ws).map((note) => note.text);
-  const prompt = buildPrompt(task, state, p, (id) => ws.readProgram(id), cards, card, steering);
+  const prompt = buildPrompt(task, state, p, (id) => ws.readProgram(id), { cards, card, hypothesis, steering });
   const programId = uniqueId(state, iteration);
   p.parent.children++;
   if (p.second) p.second.children++;
@@ -129,7 +145,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   const program: Program = {
     id: programId, iteration, parent: p.parent.id, second: p.second?.id, island: p.island, mode: p.mode,
     model: route.model, routed: route.reason,
-    family: outcome.family, idea: outcome.idea, card: card?.name, delta: outcome.delta, lesson: outcome.lesson,
+    family: outcome.family, idea: outcome.idea, card: card?.name, hypothesis: hypothesis?.id, delta: outcome.delta, lesson: outcome.lesson,
     status: "ok", verdict: "", champion: false, children: 0, costUsd: outcome.costUsd, agentMs: Date.now() - agentStart,
     createdAt: new Date().toISOString(),
   };
@@ -178,6 +194,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   if (program.status === "ok") ws.writeCarry(program.id, lastCarry);
   state.programs.push(program);
 
+  if (hypothesis) recordTest(state, hypothesis.id, program, p.parent, maximize);
   if (program.status === "ok") {
     state.islands[p.island].push(program.id);
     if (program.lesson) addLesson(state, program.lesson);

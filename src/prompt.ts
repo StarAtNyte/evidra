@@ -1,7 +1,7 @@
 /** Builds the per-attempt instruction. Holdout scores never appear here. */
 import type { Card } from "./literature.js";
 import { familyStats, type Plan } from "./search.js";
-import type { Program, State, TaskConfig } from "./types.js";
+import type { Hypothesis, Program, State, TaskConfig } from "./types.js";
 
 const MODE_TEXT: Record<string, string> = {
   refine: "REFINE. Improve the parent program. Prefer one substantive, well-reasoned change over many knob tweaks. Use the history below: build on changes that helped and avoid repeating ones that did not.",
@@ -10,7 +10,17 @@ const MODE_TEXT: Record<string, string> = {
   independent: "Write the best program you can for this task, starting from the given baseline.",
 };
 
-export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProgram: (id: string) => Record<string, string>, cards: Card[] = [], card?: Card, steering: string[] = []): string {
+export interface PromptExtras {
+  cards?: Card[];
+  /** Literature card this attempt must apply. */
+  card?: Card;
+  /** Director hypothesis this attempt must test. */
+  hypothesis?: Hypothesis;
+  steering?: string[];
+}
+
+export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProgram: (id: string) => Record<string, string>, extras: PromptExtras = {}): string {
+  const { cards = [], card, hypothesis, steering = [] } = extras;
   const maximize = task.direction === "maximize";
   const out: string[] = [];
   out.push(`# Task: ${task.name}`, "", task.goal.trim(), "");
@@ -20,7 +30,11 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
     out.push("", "## Guidance from the researcher running this search (follow it unless it conflicts with the rules)", ...steering.map((text) => `- ${text}`));
   }
   out.push("", `## This attempt: ${MODE_TEXT[plan.mode]}`, "");
-  if (card) {
+  if (hypothesis) {
+    out.push(`Test this hypothesis from the research agenda (${hypothesis.id}). Implement it faithfully so the result is a fair test, even if you have doubts:`,
+      `- **Hypothesis:** ${hypothesis.text}`, `- Rationale: ${hypothesis.rationale}`, `- Predicted effect: ${hypothesis.prediction}`,
+      `Use family label \`${hypothesis.family}\`.`, "");
+  } else if (card) {
     out.push(`Apply this technique from the literature review (adapt it; do not force it if it cannot fit, then pick the closest sound variant):`,
       `- **${card.name}** (${card.source})`, `- Mechanism: ${card.mechanism}`, `- Suggested application: ${card.application}`,
       `Use family label \`${card.family}\` unless you end up doing something different.`, "");
@@ -66,6 +80,8 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
       }
     }
     if (state.lessons.length) out.push("", "## Lessons recorded by earlier attempts", ...state.lessons.map((l) => `- ${l}`));
+    const agenda = (state.hypotheses ?? []).filter((h) => h.id !== hypothesis?.id).slice(-10);
+    if (agenda.length) out.push("", "## Research agenda (hypotheses and verdicts so far)", ...agenda.map((h) => `- ${h.id} [${h.status}] ${h.text}`));
   }
 
   out.push("", "## Rules",

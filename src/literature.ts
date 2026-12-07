@@ -5,10 +5,9 @@
  *  .evidra/literature/candidates.json   raw search hits
  *  .evidra/literature/review.md         the agent's written review with citations
  *  .evidra/literature/cards.json        technique cards used by the search loop */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runArgs, runShell, tail } from "./process.js";
+import { DEFAULT_AGENT, runTask } from "./agent.js";
 import type { Workspace } from "./store.js";
 
 export interface Paper {
@@ -94,38 +93,25 @@ export async function review(ws: Workspace, options: ReviewOptions): Promise<{ p
   writeFileSync(join(litDir(ws), "candidates.json"), JSON.stringify(papers, null, 1));
   if (options.gatherOnly) return { papers: papers.length, cards: loadCards(ws) };
 
-  const work = mkdtempSync(join(tmpdir(), "evidra-lit-"));
-  try {
-    writeFileSync(join(work, "candidates.md"), papers.map((p) =>
-      `- [${p.title}](${p.url}) (${p.source}, ${p.published ?? "?"}${p.upvotes !== undefined ? `, ${p.upvotes} upvotes` : ""})\n  ${p.summary.slice(0, 500)}`).join("\n"));
-    for (const file of ws.task.files) writeFileSync(join(work, `current-${file.replace(/[\\/]/g, "_")}`), ws.readSeed()[file]);
-    for (const file of ws.task.context ?? []) {
-      const src = join(ws.dir, file);
-      if (existsSync(src)) writeFileSync(join(work, file.replace(/[\\/]/g, "_")), readFileSync(src));
-    }
-    const prompt = reviewPrompt(ws, options.depth ?? 6);
-    const agent = ws.task.agent;
-    let costUsd: number | undefined;
-    if (agent?.kind === "command") {
-      const run = await runShell(agent.command!, work, options.timeoutSec ?? 1800, { env: { EVIDRA_PROMPT: prompt, EVIDRA_STAGE: "literature" }, mask: [ws.dir] });
-      if (run.code !== 0) throw new Error(`literature agent failed: ${tail(run.stderr)}`);
-    } else {
-      const args = ["-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "bypassPermissions",
-        "--setting-sources", "", "--strict-mcp-config", "--tools", "Read", "Write", "Edit", "WebSearch", "WebFetch",
-        "--model", options.model ?? ws.task.literature?.model ?? "claude-sonnet-5-5"];
-      const run = await runArgs(process.env.EVIDRA_CLAUDE_BIN ?? "claude", args, work, options.timeoutSec ?? 1800, { stdin: prompt, mask: [ws.dir] });
-      try { costUsd = (JSON.parse(run.stdout) as { total_cost_usd?: number }).total_cost_usd; }
-      catch { throw new Error(`literature agent failed: ${tail(run.stderr || run.stdout)}`); }
-    }
-    for (const name of ["review.md", "cards.json"]) {
-      if (existsSync(join(work, name))) writeFileSync(join(litDir(ws), name), readFileSync(join(work, name)));
-    }
-    const cards = loadCards(ws);
-    ws.log("literature", { papers: papers.length, cards: cards.length, costUsd });
-    return { papers: papers.length, cards, costUsd };
-  } finally {
-    rmSync(work, { recursive: true, force: true });
+  const inputs: Record<string, string> = {
+    "candidates.md": papers.map((p) =>
+      `- [${p.title}](${p.url}) (${p.source}, ${p.published ?? "?"}${p.upvotes !== undefined ? `, ${p.upvotes} upvotes` : ""})\n  ${p.summary.slice(0, 500)}`).join("\n"),
+  };
+  const seed = ws.readSeed();
+  for (const file of ws.task.files) inputs[`current-${file.replace(/[\\/]/g, "_")}`] = seed[file];
+  for (const file of ws.task.context ?? []) {
+    const src = join(ws.dir, file);
+    if (existsSync(src)) inputs[file.replace(/[\\/]/g, "_")] = readFileSync(src, "utf8");
   }
+  const agent = ws.task.agent ?? DEFAULT_AGENT;
+  const model = options.model ?? ws.task.literature?.model ?? (agent.kind === "claude" ? "claude-sonnet-5-5" : undefined);
+  const run = await runTask(ws, agent, model, reviewPrompt(ws, options.depth ?? 6), inputs, ["review.md", "cards.json"],
+    { web: true, timeoutSec: options.timeoutSec ?? 1800, stage: "literature" });
+  if (run.error) throw new Error(`literature agent failed: ${run.error}`);
+  for (const [name, text] of Object.entries(run.files)) writeFileSync(join(litDir(ws), name), text);
+  const cards = loadCards(ws);
+  ws.log("literature", { papers: papers.length, cards: cards.length, costUsd: run.costUsd });
+  return { papers: papers.length, cards, costUsd: run.costUsd };
 }
 
 function reviewPrompt(ws: Workspace, depth: number): string {

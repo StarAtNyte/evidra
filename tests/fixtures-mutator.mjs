@@ -3,6 +3,13 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const prompt = readFileSync(process.env.EVIDRA_PROMPT_FILE, "utf8");
 if (prompt.startsWith("# Fix a bug")) process.exit(0); // decline repairs: leaves the program unchanged
+if (process.env.EVIDRA_STAGE === "director") {
+  writeFileSync("hypotheses.json", JSON.stringify([
+    { text: "prefer exact fits", rationale: "test", prediction: "-0.1", family: "exact-fit-bonus" },
+    { text: "break ties by index", rationale: "test", prediction: "0", family: "best-fit-tiebreak" },
+  ]));
+  process.exit(0);
+}
 const variants = [
   ["first-fit", "return -np.arange(len(bins), dtype=float)", "first fit"],
   ["worst-fit", "return bins - item", "worst fit"],

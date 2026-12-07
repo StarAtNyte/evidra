@@ -68,6 +68,8 @@ export interface SearchConfig {
   /** Allowed holdout regression relative to the champion's holdout score (absolute). */
   holdoutTolerance?: number;
   inspirations?: number;
+  /** Run the research director every this many attempts (evolve only; 0 disables). Default 8. */
+  directorEvery?: number;
 }
 
 export type Status = "ok" | "invalid" | "duplicate" | "agent_error";
@@ -88,6 +90,8 @@ export interface Program {
   idea: string;
   /** Literature card this attempt was asked to apply. */
   card?: string;
+  /** Director hypothesis this attempt tested. */
+  hypothesis?: string;
   /** Short description of what changed relative to the parent. */
   delta: string;
   lesson?: string;
@@ -122,6 +126,9 @@ export interface State {
   /** Learned routing statistics: role → model → arm. See router.ts. */
   routes?: Record<string, Record<string, { pulls: number; wins: number; costUsd: number }>>;
   costUsd: number;
+  /** Research agenda written by the director (see director.ts). */
+  hypotheses?: Hypothesis[];
+  lastDirected?: number;
   /** How often each literature card has been tried. */
   cardUsage?: Record<string, number>;
   startedAt: string;
@@ -159,4 +166,15 @@ export interface Limits {
   nice?: number;
   /** Wait before starting an attempt while the 1-minute load average exceeds cores × this. Default 1.25; 0 disables. */
   maxLoadPerCore?: number;
+}
+
+export interface Hypothesis {
+  id: string;
+  text: string;
+  rationale: string;
+  prediction: string;
+  family: string;
+  status: "open" | "supported" | "refuted" | "inconclusive";
+  tests: string[];
+  createdAt: number;
 }

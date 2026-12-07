@@ -59,6 +59,7 @@ reach it.
 | Best-shot inspirations from other lineages | FunSearch | `inspirations` |
 | Parent→child change descriptions with outcomes (contrastive feedback) | DeltaEvolve, ReEvo | "Recent attempts" in every prompt |
 | Explore quota for untried technique families | — | `mix.explore` |
+| Research director: falsifiable hypotheses tested one per explore attempt, each with a verdict | AlphaResearch, AI co-scientist | `search.directorEvery` |
 | Literature-grounded exploration | AlphaResearch, AI-Scientist | `evidra research` cards drive explore attempts |
 | Learned, cost-aware model routing per role | ShinkaEvolve (bandit LLM ensemble) | `agent.models`, see below |
 | Cheap repair pass for programs the evaluator rejects | — | `agent.repair` |

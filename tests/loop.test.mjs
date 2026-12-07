@@ -17,6 +17,7 @@ function task(strategy = "evolve") {
   const config = JSON.parse(readFileSync(join(dir, "task.json"), "utf8"));
   config.agent = { kind: "command", command: `node ${join(root, "tests/fixtures-mutator.mjs")} ${join(mkdtempSync(join(tmpdir(), "evidra-ctr-")), "n")}` };
   config.strategy = strategy;
+  config.search = { ...config.search, directorEvery: 3 };
   writeFileSync(join(dir, "task.json"), JSON.stringify(config));
   return dir;
 }
@@ -37,6 +38,9 @@ test("loop records baseline, attempts, duplicates, invalid programs and gates th
   // first fit and worst fit are worse than best fit, so they must never be champion
   for (const p of state.programs) if (/first fit|worst fit/.test(p.idea)) assert.equal(p.champion, false);
   // resume continues numbering
+  // the director ran (default every 8 attempts would not trigger yet; the config below sets 3)
+  assert.ok(state.hypotheses?.length >= 2, "director wrote hypotheses");
+  assert.ok(state.hypotheses.every((h) => ["open", "supported", "refuted", "inconclusive"].includes(h.status)));
   const again = await runLoop(ws, { iterations: 2 });
   assert.equal(again.programs.length, 9);
   assert.match(render(again, ws.task, 100), /champion/);
