@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { champion } from "./loop.js";
 import { Workspace } from "./store.js";
-import type { State, Strategy } from "./types.js";
+import type { Strategy } from "./types.js";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "cli.js");
 
@@ -74,8 +74,4 @@ export { readSteer, steer, type SteerNote } from "./store.js";
 export function runLog(ws: Workspace, lines = 200): string {
   const path = join(ws.home, "run.log");
   return existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(-lines).join("\n") : "";
-}
-
-export function loadState(ws: Workspace): State | undefined {
-  return ws.hasState() ? ws.load() : undefined;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pairedBootstrap, ucb1 } from "../dist/stats.js";
+import { pairedBootstrap } from "../dist/stats.js";
 import { jaccard, shingles, sampleParent } from "../dist/search.js";
 
 test("paired bootstrap separates a consistent gain from noise", () => {
@@ -28,9 +28,6 @@ test("parent sampling favors good, unexplored programs", () => {
   assert.ok(counts.good > counts.mined && counts.good > counts.bad);
 });
 
-test("ucb1 tries every arm first", () => {
-  assert.equal(ucb1({ a: { pulls: 3, wins: 3 } }, ["a", "b"]), "b");
-});
 
 test("router learns the cheaper model when both succeed, and pays up when the cheap one fails", async () => {
   const { pickModel, recordOutcome } = await import("../dist/router.js");

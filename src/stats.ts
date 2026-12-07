@@ -73,21 +73,6 @@ export function better(a: number, b: number, maximize: boolean): boolean {
   return maximize ? a > b : a < b;
 }
 
-/** UCB1 pick among arms; unpulled arms first. */
-export function ucb1(stats: Record<string, { pulls: number; wins: number }>, arms: string[]): string {
-  const fresh = arms.find((arm) => !stats[arm] || stats[arm].pulls === 0);
-  if (fresh) return fresh;
-  const total = arms.reduce((s, arm) => s + stats[arm].pulls, 0);
-  let best = arms[0];
-  let bestValue = -Infinity;
-  for (const arm of arms) {
-    const { pulls, wins } = stats[arm];
-    const value = wins / pulls + Math.sqrt((2 * Math.log(total)) / pulls);
-    if (value > bestValue) { bestValue = value; best = arm; }
-  }
-  return best;
-}
-
 const BARS = "▁▂▃▄▅▆▇█";
 export function sparkline(values: number[], width = 40): string {
   if (!values.length) return "";

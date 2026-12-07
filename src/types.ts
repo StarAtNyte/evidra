@@ -119,7 +119,6 @@ export interface State {
   islands: string[][];
   lessons: string[];
   /** UCB1 statistics per model: pulls and improvements over parent. */
-  bandit?: unknown;
   /** Learned routing statistics: role → model → arm. See router.ts. */
   routes?: Record<string, Record<string, { pulls: number; wins: number; costUsd: number }>>;
   costUsd: number;
