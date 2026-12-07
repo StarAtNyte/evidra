@@ -49,8 +49,24 @@ What the run taught us about the harness (all now fixed):
 | best known (ShinkaEvolve / ThetaEvolve 2025) | 2.635983 |
 
 Every attempt plateaued around 2.626–2.631, because each program restarted its optimizer
-from scratch under a 60 s budget. Incumbent carry-over (`"carry"`) was added in response;
-see the next run below.
+from scratch under a 60 s budget. Incumbent carry-over (`"carry"`) was added in response.
+
+**With carry-over, Evidra reached 2.6359830848 at attempt 10, for $0.76 of agent spend.** This
+matches the best-known 2.635983084917… to about 1e-10. The remaining difference is a
+deliberate 3e-12 safety margin, and the result is above AlphaEvolve's 2.63586.
+- The packing (`circlepack26_solution.json`) passes an exact rational-arithmetic check: no
+  overlaps, no wall violations, minimum gap +6e-12. It does not rely on the checker's 1e-9
+  tolerance.
+- The winning program (`circlepack26_p0010.py`) came from a Haiku crossover. It combines a
+  literature card (SRP: perturb, normalized-gradient relaxation, then an L-BFGS-B polish) with
+  a lattice-initialization lineage, continuing from its parent's carried solution (2.63429).
+
+| | sum of radii | attempts | spend |
+|---|---|---|---|
+| Evidra, cold restarts | 2.630624 | 20 | $1.20 |
+| **Evidra, carry-over + director** | **2.635983085** | **10** | **$0.76** |
+| AlphaEvolve 2025 | 2.63586 | — | — |
+| best known 2025 | 2.635983085 | — | — |
 
 ## Single-core SGEMM, sizes up to 256, `examples/matmul`
 
