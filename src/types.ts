@@ -42,6 +42,8 @@ export interface TaskConfig {
   holdout?: string;
   direction: Direction;
   timeoutSec?: number;
+  /** Resource limits for evaluator processes (defaults keep a desktop responsive). */
+  limits?: Limits;
   /** Known reference scores, e.g. {"best known": 2.635}. Shown in reports only. */
   references?: Record<string, number>;
   strategy?: Strategy;
@@ -141,4 +143,15 @@ export interface AgentOutcome {
   error?: string;
   costUsd?: number;
   ms: number;
+}
+
+export interface Limits {
+  /** Threads for BLAS/OpenMP inside evaluators and programs. Default 2. */
+  threads?: number;
+  /** Address-space cap per evaluator in MB (ulimit -v). Default 4096; 0 disables. */
+  memoryMb?: number;
+  /** nice level for evaluators and agents. Default 10. */
+  nice?: number;
+  /** Wait before starting an attempt while the 1-minute load average exceeds cores × this. Default 1.25; 0 disables. */
+  maxLoadPerCore?: number;
 }

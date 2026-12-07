@@ -13,6 +13,26 @@ export interface RunOptions {
   stdin?: string;
   /** Directories to hide from the child (bubblewrap tmpfs over them), when bwrap is available. */
   mask?: string[];
+  /** Run with this nice level. */
+  nice?: number;
+}
+
+/** Environment that keeps numeric libraries from grabbing every core. */
+export function threadEnv(threads: number): Record<string, string> {
+  const n = String(Math.max(1, Math.floor(threads)));
+  return { OMP_NUM_THREADS: n, OPENBLAS_NUM_THREADS: n, MKL_NUM_THREADS: n, NUMEXPR_NUM_THREADS: n, VECLIB_MAXIMUM_THREADS: n };
+}
+
+/** Block until the 1-minute load average is below cores × maxLoadPerCore (or maxWaitSec passes). */
+export async function waitForLoad(maxLoadPerCore: number, maxWaitSec = 600, signal?: AbortSignal): Promise<number> {
+  if (!maxLoadPerCore) return 0;
+  const { loadavg, availableParallelism } = await import("node:os");
+  const limit = availableParallelism() * maxLoadPerCore;
+  const started = Date.now();
+  while (loadavg()[0] > limit && Date.now() - started < maxWaitSec * 1000 && !signal?.aborted) {
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  return Date.now() - started;
 }
 
 /** Process groups of every live child, so a signal can take them all down. */
@@ -36,6 +56,9 @@ export function runShell(command: string, cwd: string, timeoutSec: number, optio
 }
 
 export function runArgs(bin: string, args: string[], cwd: string, timeoutSec: number, options: RunOptions = {}): Promise<RunResult> {
+  if (options.nice) {
+    return runArgs("nice", ["-n", String(options.nice), bin, ...args], cwd, timeoutSec, { ...options, nice: undefined });
+  }
   if (options.mask?.length && sandboxAvailable()) {
     const masks = options.mask.flatMap((dir) => ["--tmpfs", dir]);
     return runArgs("bwrap", ["--dev-bind", "/", "/", ...masks, "--die-with-parent", "--chdir", cwd, "--", bin, ...args], cwd, timeoutSec, { ...options, mask: undefined });

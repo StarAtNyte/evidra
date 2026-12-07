@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runShell, tail } from "./process.js";
+import { runShell, tail, threadEnv } from "./process.js";
 import type { Workspace } from "./store.js";
 import type { EvalResult } from "./types.js";
 
@@ -12,7 +12,10 @@ export async function evaluate(ws: Workspace, files: Record<string, string>, whi
   const scratch = mkdtempSync(join(tmpdir(), "evidra-eval-"));
   try {
     ws.materialize(scratch, files);
-    const run = await runShell(command, scratch, ws.task.timeoutSec ?? 120);
+    const limits = ws.task.limits ?? {};
+    const memory = limits.memoryMb ?? 4096;
+    const wrapped = memory > 0 ? `ulimit -v ${Math.floor(memory * 1024)} 2>/dev/null; ${command}` : command;
+    const run = await runShell(wrapped, scratch, ws.task.timeoutSec ?? 120, { env: threadEnv(limits.threads ?? 2), nice: limits.nice ?? 10 });
     if (run.timedOut) return { ok: false, error: `evaluator timed out after ${ws.task.timeoutSec ?? 120}s`, ms: run.ms };
     const parsed = parseResult(run.stdout);
     if (run.code !== 0 || !parsed) {

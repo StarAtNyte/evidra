@@ -3,7 +3,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runArgs, runShell, tail } from "./process.js";
+import { runArgs, runShell, tail, threadEnv } from "./process.js";
 import type { Workspace } from "./store.js";
 import { DEFAULT_CLAUDE_MODELS } from "./router.js";
 import type { AgentConfig, AgentOutcome } from "./types.js";
@@ -36,7 +36,7 @@ export async function runAgent(ws: Workspace, config: AgentConfig, model: string
       ];
       if (model) args.push("--model", model);
       if (config.effort) args.push("--effort", config.effort);
-      const run = await runArgs(process.env.EVIDRA_CLAUDE_BIN ?? "claude", args, work, timeout, { stdin: prompt, mask });
+      const run = await runArgs(process.env.EVIDRA_CLAUDE_BIN ?? "claude", args, work, timeout, { stdin: prompt, mask, env: threadEnv(ws.task.limits?.threads ?? 2), nice: ws.task.limits?.nice ?? 10 });
       try {
         const parsed = JSON.parse(run.stdout) as { total_cost_usd?: number; is_error?: boolean; result?: string };
         costUsd = parsed.total_cost_usd;
@@ -48,11 +48,11 @@ export async function runAgent(ws: Workspace, config: AgentConfig, model: string
       const args = ["exec", "--skip-git-repo-check", "-C", work, "-s", "workspace-write"];
       if (model) args.push("-m", model);
       args.push("-");
-      const run = await runArgs(process.env.EVIDRA_CODEX_BIN ?? "codex", args, work, timeout, { stdin: prompt, mask });
+      const run = await runArgs(process.env.EVIDRA_CODEX_BIN ?? "codex", args, work, timeout, { stdin: prompt, mask, env: threadEnv(ws.task.limits?.threads ?? 2), nice: ws.task.limits?.nice ?? 10 });
       if (run.code !== 0) failure = run.timedOut ? `agent timed out after ${timeout}s` : `codex exit ${run.code}: ${tail(run.stderr, 6)}`;
     } else {
       if (!config.command) throw new Error("agent.kind=command needs agent.command");
-      const run = await runShell(config.command, work, timeout, { env: { EVIDRA_PROMPT_FILE: promptFile, EVIDRA_MODEL: model ?? "" }, mask });
+      const run = await runShell(config.command, work, timeout, { env: { ...threadEnv(ws.task.limits?.threads ?? 2), EVIDRA_PROMPT_FILE: promptFile, EVIDRA_MODEL: model ?? "" }, mask, nice: ws.task.limits?.nice ?? 10 });
       if (run.code !== 0) failure = run.timedOut ? `agent timed out after ${timeout}s` : `command exit ${run.code}: ${tail(run.stderr, 6)}`;
     }
 

@@ -2,6 +2,7 @@
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { DEFAULT_AGENT, runAgent } from "./agent.js";
 import { evaluate } from "./evaluate.js";
+import { waitForLoad } from "./process.js";
 import { loadCards, nextCard } from "./literature.js";
 import { buildPrompt, codeBlock, fmt } from "./prompt.js";
 import { pickModel, recordOutcome } from "./router.js";
@@ -52,6 +53,9 @@ export async function runLoop(ws: Workspace, options: RunOptions): Promise<State
 
     const worker = async () => {
       while (state.iteration < target && !stop()) {
+        const waited = await waitForLoad(ws.task.limits?.maxLoadPerCore ?? 1.25, 600, options.signal);
+        if (waited > 5000) options.onChange?.(state, `waited ${Math.round(waited / 1000)}s for system load to drop`);
+        if (state.iteration >= target || stop()) break;
         const iteration = ++state.iteration;
         let program: Program;
         try {
