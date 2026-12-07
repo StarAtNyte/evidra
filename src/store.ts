@@ -3,7 +3,7 @@
  *  .evidra/state.json         archive, islands, champion, lessons (rewritten atomically)
  *  .evidra/log.jsonl          append-only event log
  *  .evidra/programs/<id>/     the program's files */
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Program, State, Strategy, TaskConfig } from "./types.js";
 
@@ -118,7 +118,13 @@ export class Workspace {
     return Object.keys(files);
   }
 
-  reset(): void { rmSync(this.home, { recursive: true, force: true }); }
+  /** Discard the run but keep the literature review, which does not depend on it. */
+  reset(): void {
+    if (!existsSync(this.home)) return;
+    for (const entry of readdirSync(this.home)) {
+      if (entry !== "literature") rmSync(join(this.home, entry), { recursive: true, force: true });
+    }
+  }
 }
 
 export function loadTask(dir: string): TaskConfig {
