@@ -8,4 +8,4 @@ for example a penalty or SLSQP formulation, a multistart search, or a careful ha
 pattern, but it must be deterministic (seed any randomness) and finish within about 60 seconds on
 one CPU core. numpy and scipy are available.
 
-Known results: AlphaEvolve (2025) reported 2.635. Later LLM-driven systems report about 2.636.
+Known results: AlphaEvolve (2025) 2.63586; ShinkaEvolve and ThetaEvolve (2025) about 2.635983, which is the best known.
