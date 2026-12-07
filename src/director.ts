@@ -16,7 +16,9 @@ export function directorDue(state: State, every: number): boolean {
   if (state.strategy !== "evolve" || every <= 0) return false;
   const attempts = state.programs.filter((p) => p.mode !== "baseline");
   const since = attempts.filter((p) => p.iteration > (state.lastDirected ?? 0)).length;
-  return attempts.filter((p) => p.status === "ok").length >= 2 && since >= every;
+  // Don't write a new agenda while the current one is still mostly untested.
+  const untested = (state.hypotheses ?? []).filter((h) => h.status === "open" && !h.tests.length).length;
+  return attempts.filter((p) => p.status === "ok").length >= 2 && since >= every && untested < 2;
 }
 
 export async function direct(ws: Workspace, state: State, agent: AgentConfig, iteration: number): Promise<{ added: number; costUsd?: number; error?: string }> {

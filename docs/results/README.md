@@ -124,3 +124,23 @@ Three of its lineage steps tested **director hypotheses**:
 by about 0.3 bits/char on validation, holdout and an unseen codebase. It is a strong
 classical-plus-learned compressor-style model. It is not compared here to PAQ or cmix, which
 use far more compute.
+
+### Follow-up: seeded mixed-scale campaign, bin packing (a negative result)
+
+This campaign started from the n=1000 champion, used the mixed-scale evaluation (train: n=1000
+and n=5000; holdout adds n=10000), and had a steering note naming the large-instance weakness.
+It ran 36 attempts for $6.27 and produced **no new champion**.
+
+| holdout bins over L1 bound, % | n=1000 | n=5000 | n=10000 |
+|---|---|---|---|
+| ab-WorstFit a=1 b=21 (2025) | 3.743 | **3.013** | 2.957 |
+| seed (p0031 from the first run) | **3.694** | 3.050 | 2.982 |
+| best attempt p0036 (windowed SS + worst fit) | **3.694** | 3.050 | **2.945** |
+
+- The best attempt beats ab-WorstFit at n=1000 and n=10000, but still loses at n=5000.
+- Its training gain (−0.006) did not clear the paired gate, so the champion did not change.
+- The director tested 6 hypotheses; 5 were refuted, each with a valid implementation.
+- **Lesson:** the seed sits on a plateau that single edits do not escape. Beating ab-WorstFit
+  at every scale stays open.
+- The director had kept writing new agendas faster than explore attempts could test them
+  (20 hypotheses, 14 untested). It now waits until the open agenda is mostly tested.

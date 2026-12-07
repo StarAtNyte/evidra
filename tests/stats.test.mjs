@@ -48,3 +48,13 @@ test("router learns the cheaper model when both succeed, and pays up when the ch
   const bad = run(() => false);
   assert.ok(bad.dear > bad.cheap, JSON.stringify(bad));
 });
+
+test("director waits until its agenda is mostly tested", async () => {
+  const { directorDue } = await import("../dist/director.js");
+  const programs = [{ mode: "baseline", iteration: 0, status: "ok" }, ...Array.from({ length: 10 }, (_, i) => ({ mode: "refine", iteration: i + 1, status: "ok" }))];
+  const h = (status, tests) => ({ status, tests });
+  const state = (hypotheses) => ({ strategy: "evolve", programs, lastDirected: 0, hypotheses });
+  assert.equal(directorDue(state([]), 8), true);
+  assert.equal(directorDue(state([h("open", []), h("open", []), h("refuted", ["p1"])]), 8), false);
+  assert.equal(directorDue(state([h("open", []), h("refuted", ["p1"]), h("promising", ["p2"])]), 8), true);
+});
