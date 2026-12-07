@@ -1,13 +1,9 @@
 # Repository workflow
 
-The user wants completed Evidra changes committed and pushed to the configured
-GitHub remote after relevant validation. Do this as part of completing the work;
-do not leave completed changes only in the local working tree.
+Commit and push completed changes after `npm test` passes. Report the pushed commit.
 
-Report the pushed commit and validation result. If validation or pushing fails,
-report the failure accurately and resolve it before claiming the changes shipped.
+Do not add AI attribution to commits or pull requests: no `Co-Authored-By` trailers and no
+"Generated with" lines.
 
-## Commit attribution
-
-Do not add AI attribution to commits or pull requests: no `Co-Authored-By`
-trailers for Claude or other assistants, and no "Generated with" lines.
+Keep the core small. New behavior needs a test in `tests/` that runs without an LLM (use the
+`command` agent with a deterministic script, as `tests/fixtures-mutator.mjs` does).

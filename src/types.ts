@@ -1,0 +1,134 @@
+/** Shared types. Everything Evidra persists is one of these shapes, written as JSON. */
+
+export type Direction = "maximize" | "minimize";
+
+/** How a new attempt is generated.
+ *  - evolve:      island archive + adaptive parent sampling + inspirations + feedback (default)
+ *  - greedy:      autoresearch-style hill climbing: always mutate the champion
+ *  - independent: control arm, every attempt starts from the baseline with no history */
+export type Strategy = "evolve" | "greedy" | "independent";
+
+/** What the agent is asked to do this iteration. */
+export type Mode = "baseline" | "refine" | "explore" | "crossover" | "independent";
+
+export interface AgentConfig {
+  /** claude | codex | command */
+  kind: "claude" | "codex" | "command";
+  /** Model ids; with several, a UCB1 bandit picks per attempt by improvement rate. */
+  models?: string[];
+  /** Shell command for kind=command. Runs in the work dir with EVIDRA_PROMPT_FILE set. */
+  command?: string;
+  effort?: string;
+  timeoutSec?: number;
+  /** Let the agent run shell commands in its work dir (slower, more capable). */
+  allowShell?: boolean;
+}
+
+export interface TaskConfig {
+  name: string;
+  goal: string;
+  /** Files the agent may edit; together they are "the program". */
+  files: string[];
+  /** Read-only files shown to the agent (docs, interfaces). Never the holdout. */
+  context?: string[];
+  /** Evaluator command. Runs in a scratch copy of the task dir; last stdout line is JSON
+   *  {"score": number, "units"?: {id: number}, "info"?: {...}}. */
+  evaluate: string;
+  /** Hidden evaluator over data the agent never sees. Gates champion updates. */
+  holdout?: string;
+  direction: Direction;
+  timeoutSec?: number;
+  /** Known reference scores, e.g. {"best known": 2.635}. Shown in reports only. */
+  references?: Record<string, number>;
+  strategy?: Strategy;
+  agent?: AgentConfig;
+  search?: SearchConfig;
+  literature?: { queries?: string[]; model?: string };
+}
+
+export interface SearchConfig {
+  islands?: number;
+  /** Probability weights for refine / explore / crossover in the evolve strategy. */
+  mix?: { refine?: number; explore?: number; crossover?: number };
+  migrateEvery?: number;
+  /** Jaccard similarity of code shingles above which a candidate is a duplicate. */
+  noveltyThreshold?: number;
+  /** One-sided confidence for the paired bootstrap gate, e.g. 0.9. */
+  confidence?: number;
+  /** Allowed holdout regression relative to the champion's holdout score (absolute). */
+  holdoutTolerance?: number;
+  inspirations?: number;
+}
+
+export type Status = "ok" | "invalid" | "duplicate" | "agent_error";
+
+export interface Program {
+  id: string;
+  iteration: number;
+  parent?: string;
+  second?: string;
+  island: number;
+  mode: Mode;
+  model?: string;
+  family: string;
+  idea: string;
+  /** Literature card this attempt was asked to apply. */
+  card?: string;
+  /** Short description of what changed relative to the parent. */
+  delta: string;
+  lesson?: string;
+  status: Status;
+  error?: string;
+  score?: number;
+  units?: Record<string, number>;
+  info?: Record<string, unknown>;
+  /** Hidden; never placed in prompts. */
+  holdout?: number;
+  /** Outcome of the champion gate. */
+  verdict: string;
+  champion: boolean;
+  children: number;
+  costUsd?: number;
+  agentMs?: number;
+  evalMs?: number;
+  createdAt: string;
+}
+
+export interface State {
+  version: 2;
+  task: string;
+  strategy: Strategy;
+  iteration: number;
+  championId?: string;
+  baselineId?: string;
+  programs: Program[];
+  islands: string[][];
+  lessons: string[];
+  /** UCB1 statistics per model: pulls and improvements over parent. */
+  bandit: Record<string, { pulls: number; wins: number }>;
+  costUsd: number;
+  /** How often each literature card has been tried. */
+  cardUsage?: Record<string, number>;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface EvalResult {
+  ok: boolean;
+  score?: number;
+  units?: Record<string, number>;
+  info?: Record<string, unknown>;
+  error?: string;
+  ms: number;
+}
+
+export interface AgentOutcome {
+  ok: boolean;
+  idea: string;
+  family: string;
+  delta: string;
+  lesson?: string;
+  error?: string;
+  costUsd?: number;
+  ms: number;
+}
