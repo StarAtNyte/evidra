@@ -3,6 +3,7 @@
 import { cpSync, existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { startRun } from "./control.js";
 import { champion, runLoop } from "./loop.js";
 import { review } from "./literature.js";
 import { killAll } from "./process.js";
@@ -39,6 +40,7 @@ Usage: evidra <command> [dir] [options]          (dir defaults to .)
       --agent KIND                claude | codex | command
       --tui                       live dashboard instead of log lines
       --fresh                     discard existing state first
+      --detach                    run in the background, independent of this terminal (log: <state>/run.log)
   status [dir]                  dashboard snapshot
   tui [dir]                     interactive dashboard: browse attempts, diffs, prompts; start, stop, steer
   watch [dir]                   alias of tui
@@ -55,7 +57,7 @@ interface Args { positional: string[]; flags: Record<string, string | boolean>; 
 function parse(argv: string[]): Args {
   const out: Args = { positional: [], flags: {}, multi: {} };
   const alias: Record<string, string> = { n: "iterations", j: "concurrency", q: "query", h: "help" };
-  const booleans = new Set(["tui", "fresh", "gather-only", "help", "version"]);
+  const booleans = new Set(["tui", "fresh", "gather-only", "help", "version", "detach"]);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg.startsWith("-") || arg === "-") { out.positional.push(arg); continue; }
@@ -118,6 +120,20 @@ async function main(): Promise<void> {
     }
     case "run": {
       const ws = open(rest[0]);
+      if (args.flags.detach) {
+        const pid = startRun(ws, {
+          iterations: num(args.flags.iterations, "iterations") ?? 10,
+          strategy: args.flags.strategy as Strategy | undefined,
+          concurrency: num(args.flags.concurrency, "concurrency"),
+          fresh: !!args.flags.fresh,
+          budgetUsd: num(args.flags.budget, "budget"),
+          until: num(args.flags.until, "until"),
+          model: typeof args.flags.model === "string" ? args.flags.model : undefined,
+          agent: typeof args.flags.agent === "string" ? args.flags.agent : undefined,
+        });
+        console.log(`Started run (pid ${pid}), detached from this terminal. Log: ${join(ws.home, "run.log")}\nWatch: evidra tui ${rest[0] ?? "."}   or   evidra gui ${rest[0] ?? "."}   Stop: kill -INT ${pid}`);
+        return;
+      }
       if (typeof args.flags.agent === "string" || typeof args.flags.model === "string") {
         const agent = { ...(ws.task.agent ?? { kind: "claude" as const }) };
         if (typeof args.flags.agent === "string") agent.kind = args.flags.agent as "claude" | "codex" | "command";

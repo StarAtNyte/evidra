@@ -44,7 +44,16 @@ export function runningPid(ws: Workspace): number | undefined {
   try { process.kill(pid, 0); return pid; } catch { return undefined; }
 }
 
-export interface StartOptions { iterations: number; strategy?: Strategy; concurrency?: number; fresh?: boolean }
+export interface StartOptions {
+  iterations: number;
+  strategy?: Strategy;
+  concurrency?: number;
+  fresh?: boolean;
+  budgetUsd?: number;
+  until?: number;
+  model?: string;
+  agent?: string;
+}
 
 /** Start a detached run whose output goes to <state>/run.log. Returns the child pid. */
 export function startRun(ws: Workspace, options: StartOptions): number {
@@ -55,6 +64,10 @@ export function startRun(ws: Workspace, options: StartOptions): number {
   if (options.strategy) args.push("--strategy", options.strategy);
   if (options.concurrency) args.push("-j", String(options.concurrency));
   if (options.fresh) args.push("--fresh");
+  if (options.budgetUsd !== undefined) args.push("--budget", String(options.budgetUsd));
+  if (options.until !== undefined) args.push("--until", String(options.until));
+  if (options.model) args.push("--model", options.model);
+  if (options.agent) args.push("--agent", options.agent);
   const log = openSync(join(ws.home, "run.log"), "a");
   const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log] });
   child.unref();
