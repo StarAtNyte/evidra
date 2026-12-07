@@ -4,7 +4,7 @@
  *  .evidra/log.jsonl          append-only event log
  *  .evidra/programs/<id>/     the program's files */
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type { Program, State, Strategy, TaskConfig } from "./types.js";
 
 export class Workspace {
@@ -32,7 +32,7 @@ export class Workspace {
     const islands = strategy === "evolve" ? Math.max(1, this.task.search?.islands ?? 3) : 1;
     const state: State = {
       version: 2, task: this.task.name, strategy, iteration: 0, programs: [],
-      islands: Array.from({ length: islands }, () => []), lessons: [], bandit: {},
+      islands: Array.from({ length: islands }, () => []), lessons: [], routes: {},
       costUsd: 0, startedAt: now, updatedAt: now,
     };
     this.save(state);
@@ -58,7 +58,8 @@ export class Workspace {
     const out: Record<string, string> = {};
     for (const file of this.task.files) {
       const path = join(this.programDir(id), file);
-      out[file] = existsSync(path) ? readFileSync(path, "utf8") : "";
+      if (!existsSync(path)) throw new Error(`program ${id} has no file ${file}`);
+      out[file] = readFileSync(path, "utf8");
     }
     return out;
   }
@@ -82,7 +83,11 @@ export class Workspace {
   materialize(dest: string, files: Record<string, string>): void {
     cpSync(this.dir, dest, {
       recursive: true,
-      filter: (src) => !/[\\/](\.evidra[^\\/]*|\.git|node_modules|__pycache__)([\\/]|$)/.test(src.slice(this.dir.length)),
+      filter: (src) => {
+        const abs = resolve(src);
+        if (abs === this.home || abs.startsWith(this.home + sep)) return false;
+        return !/[\\/](\.evidra[^\\/]*|\.git|node_modules|__pycache__)([\\/]|$)/.test(abs.slice(this.dir.length));
+      },
     });
     for (const [file, text] of Object.entries(files)) {
       const path = join(dest, file);

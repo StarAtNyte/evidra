@@ -8,7 +8,7 @@
   "timeoutSec": 150,
   "references": { "AlphaEvolve 2025": 2.635 },
   "strategy": "evolve",
-  "agent": { "kind": "claude", "models": ["claude-sonnet-5-5"], "timeoutSec": 900, "effort": "medium", "allowShell": true },
+  "agent": { "kind": "claude", "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], "timeoutSec": 900, "effort": "medium", "allowShell": true },
   "search": { "islands": 2, "migrateEvery": 6 },
   "literature": { "queries": ["circle packing unit square sum of radii", "AlphaEvolve circle packing"] }
 }

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { champion } from "./loop.js";
 import { litDir, loadCards } from "./literature.js";
 import { fmt } from "./prompt.js";
+import { routeTable } from "./router.js";
 import { familyStats } from "./search.js";
 import type { Workspace } from "./store.js";
 import type { Program, State } from "./types.js";
@@ -71,6 +72,8 @@ ${lineage.map((p) => `<tr><td>${esc(p.id)}</td><td>${esc(p.mode)}</td><td>${esc(
 <h2>Technique families</h2>
 <table><tr><th>family</th><th class="n">attempts</th><th class="n">valid</th><th class="n">improved parent</th><th class="n">best</th></tr>
 ${families.map((f) => `<tr><td>${esc(f.family)}</td><td class="n">${f.attempts}</td><td class="n">${f.valid}</td><td class="n">${f.improvements}</td><td class="n">${fmt(f.best)}</td></tr>`).join("")}</table>
+${routeTable(state).length ? `<h2>Model routing (learned)</h2><table><tr><th>role</th><th>model</th><th class="n">pulls</th><th class="n">successes</th><th class="n">avg cost</th></tr>
+${routeTable(state).map((r) => `<tr><td>${esc(r.role)}</td><td>${esc(r.model)}</td><td class="n">${r.pulls}</td><td class="n">${r.wins}</td><td class="n">$${(r.costUsd / Math.max(1, r.pulls)).toFixed(3)}</td></tr>`).join("")}</table>` : ""}
 ${cards.length ? `<h2>Literature cards</h2><table><tr><th>technique</th><th>mechanism</th><th class="n">tried</th></tr>
 ${cards.map((card) => `<tr><td><a href="${esc(card.source)}">${esc(card.name)}</a><br><span class="muted">${esc(card.family)}</span></td><td>${esc(card.mechanism)}</td><td class="n">${state.cardUsage?.[card.name] ?? 0}</td></tr>`).join("")}</table>
 ${existsSync(reviewPath) ? `<details><summary>Full review</summary><pre>${esc(readFileSync(reviewPath, "utf8"))}</pre></details>` : ""}` : ""}

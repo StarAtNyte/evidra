@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { champion, runLoop } from "./loop.js";
 import { review } from "./literature.js";
+import { killAll } from "./process.js";
 import { codeBlock, fmt } from "./prompt.js";
 import { writeReport } from "./report.js";
 import { pairedBootstrap } from "./stats.js";
@@ -114,17 +115,22 @@ async function main(): Promise<void> {
     }
     case "run": {
       const ws = open(rest[0]);
-      if (args.flags.fresh) ws.reset();
       if (typeof args.flags.agent === "string" || typeof args.flags.model === "string") {
         const agent = { ...(ws.task.agent ?? { kind: "claude" as const }) };
         if (typeof args.flags.agent === "string") agent.kind = args.flags.agent as "claude" | "codex" | "command";
         if (typeof args.flags.model === "string") agent.models = [args.flags.model];
         ws.task.agent = agent;
       }
+      if (args.flags.budget !== undefined && (ws.task.agent?.kind ?? "claude") !== "claude") {
+        console.error("note: only the claude agent reports spend; a command agent may write costUsd into evidra.json, otherwise --budget cannot stop the run.");
+      }
       const tui = !!args.flags.tui && process.stdout.isTTY;
       const controller = new AbortController();
+      const hardStop = (code: number) => { killAll(); process.exit(code); };
+      process.on("SIGTERM", () => hardStop(143));
+      process.on("SIGHUP", () => hardStop(129));
       process.on("SIGINT", () => {
-        if (controller.signal.aborted) process.exit(130);
+        if (controller.signal.aborted) hardStop(130);
         controller.abort();
         console.error("\nStopping after the attempts in flight finish (Ctrl-C again to quit now)…");
       });
@@ -134,6 +140,7 @@ async function main(): Promise<void> {
         concurrency: num(args.flags.concurrency, "concurrency"),
         until: num(args.flags.until, "until"),
         budgetUsd: num(args.flags.budget, "budget"),
+        fresh: !!args.flags.fresh,
         signal: controller.signal,
         onChange: (s, event) => (tui ? draw(render(s, ws.task, undefined, `last: ${event}   · Ctrl-C to stop`)) : console.log(event)),
       });
@@ -174,6 +181,9 @@ async function main(): Promise<void> {
       const explicit = /^p\d{4}/.test(rest[0] ?? "");
       const [ws, state] = loaded(explicit ? rest[1] : rest[0]);
       const id = explicit ? rest[0] : champion(state).id;
+      const program = programById(state, id);
+      if (!program) throw new Error(`no program ${id}`);
+      if (program.status !== "ok") throw new Error(`${id} is ${program.status}; refusing to apply it`);
       console.log(`Applied ${id} to: ${ws.apply(id).join(", ")}`);
       return;
     }
@@ -188,7 +198,7 @@ async function main(): Promise<void> {
       console.log(`${b}: ${right.state.strategy} champion ${cb.id} ${fmt(cb.score)} (holdout ${fmt(cb.holdout)}) after ${right.state.iteration} attempts, $${right.state.costUsd.toFixed(2)}`);
       if (ca.units && cb.units) {
         const test = pairedBootstrap(ca.units, cb.units, maximize, 0.95);
-        if (test) console.log(`paired over ${test.n} units: A−B mean ${fmt(test.meanDiff)} (90% CI ${fmt(test.lower)} … ${fmt(test.upper)}), A wins ${test.wins}, B wins ${test.losses}`);
+        if (test) console.log(`paired over ${test.n} units: A better than B by ${fmt(test.meanDiff)} on average (positive = A better; 90% CI ${fmt(test.lower)} … ${fmt(test.upper)}), A wins ${test.wins}, B wins ${test.losses}`);
       }
       return;
     }

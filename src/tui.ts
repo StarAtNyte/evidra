@@ -2,6 +2,7 @@
  *  view works live during `run --tui` and from another terminal with `watch`. */
 import { champion } from "./loop.js";
 import { fmt } from "./prompt.js";
+import { routeTable } from "./router.js";
 import { familyStats } from "./search.js";
 import { better, sparkline } from "./stats.js";
 import type { Program, State, TaskConfig } from "./types.js";
@@ -48,6 +49,16 @@ export function render(state: State, task: TaskConfig, width = process.stdout.co
   if (families.length) {
     out.push(line, c.dim("family                                    tried valid improved  best"));
     for (const fam of families) out.push(`${fam.family.padEnd(40).slice(0, 40)}  ${String(fam.attempts).padStart(5)} ${String(fam.valid).padStart(5)} ${String(fam.improvements).padStart(8)}  ${fmt(fam.best)}`);
+  }
+  const routes = routeTable(state).filter((r) => r.pulls > 0);
+  if (routes.length) {
+    out.push(line, c.dim("routing (learned)   model successes/pulls avg$"));
+    const byRole = new Map<string, string[]>();
+    for (const r of routes) {
+      const cell = `${r.model.replace(/^claude-/, "")} ${r.wins}/${r.pulls} $${(r.costUsd / Math.max(1, r.pulls)).toFixed(3)}`;
+      byRole.set(r.role, [...(byRole.get(r.role) ?? []), cell]);
+    }
+    for (const [role, cells] of byRole) out.push(`${role.padEnd(11)} ${cells.join(c.dim("  |  "))}`);
   }
   if (state.islands.length > 1) {
     out.push(line, state.islands.map((ids, i) => {

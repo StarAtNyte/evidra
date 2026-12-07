@@ -2,6 +2,7 @@
 // mode, cycling through a fixed set of known heuristics. Lets the loop be tested without any API.
 import { readFileSync, writeFileSync } from "node:fs";
 const prompt = readFileSync(process.env.EVIDRA_PROMPT_FILE, "utf8");
+if (prompt.startsWith("# Fix a bug")) process.exit(0); // decline repairs: leaves the program unchanged
 const variants = [
   ["first-fit", "return -np.arange(len(bins), dtype=float)", "first fit"],
   ["worst-fit", "return bins - item", "worst fit"],

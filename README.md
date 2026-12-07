@@ -60,7 +60,8 @@ reach it.
 | Parent→child change descriptions with outcomes (contrastive feedback) | DeltaEvolve, ReEvo | "Recent attempts" in every prompt |
 | Explore quota for untried technique families | — | `mix.explore` |
 | Literature-grounded exploration | AlphaResearch, AI-Scientist | `evidra research` cards drive explore attempts |
-| UCB1 bandit over models | ShinkaEvolve | `agent.models: [a, b]` |
+| Learned, cost-aware model routing per role | ShinkaEvolve (bandit LLM ensemble) | `agent.models`, see below |
+| Cheap repair pass for programs the evaluator rejects | — | `agent.repair` |
 | Paired bootstrap champion gate | — | `search.confidence` |
 | Hidden holdout gate | — | `holdout` |
 
@@ -73,6 +74,26 @@ evidra compare my-task my-task --against .evidra-indep
 ```
 
 and you will see whether the search earns its keep on your problem.
+
+## Model routing
+
+You list the models; Evidra learns who does what. Each role (refine, explore, crossover, repair)
+has a Thompson-sampling bandit over the models. A success means:
+- **refine and crossover:** beating the parent;
+- **explore:** a valid program in a new family;
+- **repair:** a program that now evaluates.
+
+The sampled success rate is divided by relative cost^0.5, so a cheap model takes the work it
+handles well and an expensive one has to earn its price. Other roles' statistics act as a weak
+prior. After 8 attempts without a new champion, cost is ignored for the next picks. Optional
+knobs: `agent.routing.{pin, costWeight, stallAfter, share}`. The TUI and the report show the
+learned table.
+
+## Sandboxing
+
+When `bwrap` is installed, agents run with the task directory hidden behind an empty tmpfs.
+They see only their work directory, so they cannot read the evaluator, the holdout or the
+recorded holdout scores. Set `EVIDRA_SANDBOX=0` to turn this off.
 
 ## Literature review
 

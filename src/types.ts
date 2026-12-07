@@ -14,7 +14,7 @@ export type Mode = "baseline" | "refine" | "explore" | "crossover" | "independen
 export interface AgentConfig {
   /** claude | codex | command */
   kind: "claude" | "codex" | "command";
-  /** Model ids; with several, a UCB1 bandit picks per attempt by improvement rate. */
+  /** Model ids the router may use; it learns which suits each role (see router.ts). */
   models?: string[];
   /** Shell command for kind=command. Runs in the work dir with EVIDRA_PROMPT_FILE set. */
   command?: string;
@@ -22,6 +22,10 @@ export interface AgentConfig {
   timeoutSec?: number;
   /** Let the agent run shell commands in its work dir (slower, more capable). */
   allowShell?: boolean;
+  /** Give programs the evaluator rejects one cheap fix attempt (default true). */
+  repair?: boolean;
+  /** Optional routing knobs; see router.ts. */
+  routing?: import("./router.js").Routing;
 }
 
 export interface TaskConfig {
@@ -70,6 +74,10 @@ export interface Program {
   island: number;
   mode: Mode;
   model?: string;
+  /** Why this model was chosen (route, bandit, escalation). */
+  routed?: string;
+  /** Set when a cheap repair pass fixed an evaluator error. */
+  repaired?: boolean;
   family: string;
   idea: string;
   /** Literature card this attempt was asked to apply. */
@@ -105,7 +113,9 @@ export interface State {
   islands: string[][];
   lessons: string[];
   /** UCB1 statistics per model: pulls and improvements over parent. */
-  bandit: Record<string, { pulls: number; wins: number }>;
+  bandit?: unknown;
+  /** Learned routing statistics: role → model → arm. See router.ts. */
+  routes?: Record<string, Record<string, { pulls: number; wins: number; costUsd: number }>>;
   costUsd: number;
   /** How often each literature card has been tried. */
   cardUsage?: Record<string, number>;

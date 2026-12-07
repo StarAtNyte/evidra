@@ -31,3 +31,23 @@ test("parent sampling favors good, unexplored programs", () => {
 test("ucb1 tries every arm first", () => {
   assert.equal(ucb1({ a: { pulls: 3, wins: 3 } }, ["a", "b"]), "b");
 });
+
+test("router learns the cheaper model when both succeed, and pays up when the cheap one fails", async () => {
+  const { pickModel, recordOutcome } = await import("../dist/router.js");
+  const agent = { kind: "command", models: ["cheap", "dear"] };
+  const run = (cheapWins) => {
+    const state = { programs: [], routes: {} };
+    const counts = { cheap: 0, dear: 0 };
+    for (let i = 1; i <= 300; i++) {
+      const { model } = pickModel(state, agent, "refine", i);
+      counts[model]++;
+      const success = model === "cheap" ? cheapWins(i) : i % 2 === 0;
+      recordOutcome(state, "refine", model, success, model === "cheap" ? 0.01 : 0.1);
+    }
+    return counts;
+  };
+  const good = run((i) => i % 2 === 0);
+  assert.ok(good.cheap > good.dear * 2, JSON.stringify(good));
+  const bad = run(() => false);
+  assert.ok(bad.dear > bad.cheap, JSON.stringify(bad));
+});

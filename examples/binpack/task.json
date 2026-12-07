@@ -8,7 +8,7 @@
   "direction": "minimize",
   "timeoutSec": 120,
   "strategy": "evolve",
-  "agent": { "kind": "claude", "models": ["claude-sonnet-5-5"], "timeoutSec": 600, "effort": "medium" },
+  "agent": { "kind": "claude", "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], "timeoutSec": 600, "effort": "medium" },
   "search": { "islands": 2, "migrateEvery": 6, "confidence": 0.9 },
   "literature": { "queries": ["online bin packing heuristic", "FunSearch bin packing priority function"] }
 }

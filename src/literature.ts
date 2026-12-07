@@ -99,17 +99,21 @@ export async function review(ws: Workspace, options: ReviewOptions): Promise<{ p
     writeFileSync(join(work, "candidates.md"), papers.map((p) =>
       `- [${p.title}](${p.url}) (${p.source}, ${p.published ?? "?"}${p.upvotes !== undefined ? `, ${p.upvotes} upvotes` : ""})\n  ${p.summary.slice(0, 500)}`).join("\n"));
     for (const file of ws.task.files) writeFileSync(join(work, `current-${file.replace(/[\\/]/g, "_")}`), ws.readSeed()[file]);
+    for (const file of ws.task.context ?? []) {
+      const src = join(ws.dir, file);
+      if (existsSync(src)) writeFileSync(join(work, file.replace(/[\\/]/g, "_")), readFileSync(src));
+    }
     const prompt = reviewPrompt(ws, options.depth ?? 6);
     const agent = ws.task.agent;
     let costUsd: number | undefined;
     if (agent?.kind === "command") {
-      const run = await runShell(agent.command!, work, options.timeoutSec ?? 1800, { EVIDRA_PROMPT: prompt, EVIDRA_STAGE: "literature" });
+      const run = await runShell(agent.command!, work, options.timeoutSec ?? 1800, { env: { EVIDRA_PROMPT: prompt, EVIDRA_STAGE: "literature" }, mask: [ws.dir] });
       if (run.code !== 0) throw new Error(`literature agent failed: ${tail(run.stderr)}`);
     } else {
       const args = ["-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "bypassPermissions",
         "--setting-sources", "", "--strict-mcp-config", "--tools", "Read", "Write", "Edit", "WebSearch", "WebFetch",
         "--model", options.model ?? ws.task.literature?.model ?? "claude-sonnet-5-5"];
-      const run = await runArgs(process.env.EVIDRA_CLAUDE_BIN ?? "claude", args, work, options.timeoutSec ?? 1800, {}, prompt);
+      const run = await runArgs(process.env.EVIDRA_CLAUDE_BIN ?? "claude", args, work, options.timeoutSec ?? 1800, { stdin: prompt, mask: [ws.dir] });
       try { costUsd = (JSON.parse(run.stdout) as { total_cost_usd?: number }).total_cost_usd; }
       catch { throw new Error(`literature agent failed: ${tail(run.stderr || run.stdout)}`); }
     }
@@ -127,7 +131,7 @@ export async function review(ws: Workspace, options: ReviewOptions): Promise<{ p
 function reviewPrompt(ws: Workspace, depth: number): string {
   return [
     `# Literature review for: ${ws.task.name}`, "", ws.task.goal.trim(), "",
-    `The current program is in ${ws.task.files.map((f) => `current-${f.replace(/[\\/]/g, "_")}`).join(", ")}. The metric is to be ${ws.task.direction}d.`,
+    `Task context files: ${(ws.task.context ?? []).join(", ") || "none"}. The current program is in ${ws.task.files.map((f) => `current-${f.replace(/[\\/]/g, "_")}`).join(", ")}. The metric is to be ${ws.task.direction}d.`,
     "", "## What to do",
     "1. `candidates.md` lists recent papers from arXiv and Hugging Face Papers. Triage them for relevance to THIS problem.",
     "2. Search the web for more: the best known results and methods for this exact problem, recent (last 18 months) papers, Hugging Face daily papers, and technical blogs or write-ups (e.g. AlphaEvolve, FunSearch, ShinkaEvolve, OpenEvolve results, competition write-ups).",
