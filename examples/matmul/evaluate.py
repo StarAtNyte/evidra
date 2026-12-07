@@ -3,7 +3,8 @@
 Compiles kernel.c into a shared library (gcc -O3 -march=native, no OpenMP), loads it from a
 small C driver, checks correctness against a double-precision reference on odd shapes, then
 times each shape single-threaded on one pinned core (min of k samples). Units are GFLOP/s,
-score is their geometric mean (maximize). Prints one JSON line: {"score", "units", "info"}.
+score is their geometric mean (maximize). Units are speedups over a reference i-k-j kernel
+timed interleaved on the same core, so machine load cancels out; raw GFLOP/s are in info. Prints one JSON line: {"score", "units", "info"}.
 Any compile error, banned construct, wrong result, crash or timeout exits non-zero.
 """
 import argparse
@@ -130,6 +131,24 @@ BANNED = [
      "process, thread or dynamic-loading calls are not allowed"),
 ]
 
+# Reference kernel timed interleaved with the candidate on the same core, so units are speedups
+# that cancel machine load. Hidden from the agent: a plain i-k-j loop (vectorizes under -O3).
+REF_C = r"""
+#include <stddef.h>
+void sgemm(int M, int N, int K, const float *A, const float *B, float *C) {
+    for (int i = 0; i < M; i++) {
+        float *c = C + (size_t)i * N;
+        for (int j = 0; j < N; j++) c[j] = 0.0f;
+        for (int k = 0; k < K; k++) {
+            float a = A[(size_t)i * K + k];
+            const float *b = B + (size_t)k * N;
+            for (int j = 0; j < N; j++) c[j] += a * b[j];
+        }
+    }
+}
+"""
+ROUNDS = 2  # reference and candidate alternate this many times per shape; best of each is kept
+
 TRAIN = [(64, 64, 64), (96, 96, 96), (128, 128, 128), (192, 192, 192), (256, 256, 256),
          (128, 256, 64), (200, 96, 144)]
 HOLDOUT = [(80, 80, 80), (160, 160, 160), (224, 224, 224), (240, 136, 200), (48, 256, 120)]
@@ -210,6 +229,12 @@ def main() -> None:
     r = subprocess.run(["gcc", *flags, "-o", lib, "kernel.c", "-lm"], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         fail("compile error:\n" + r.stderr[-3000:])
+    ref = os.path.abspath(".build/libref.so")
+    with open(".build/ref.c", "w") as fh:
+        fh.write(REF_C)
+    r = subprocess.run(["gcc", *flags, "-o", ref, ".build/ref.c", "-lm"], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        fail("reference build failed:\n" + r.stderr[-3000:])
     r = subprocess.run(["gcc", "-O2", "-o", drv, ".build/driver.c", "-ldl", "-lm"], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         fail("driver build failed:\n" + r.stderr[-3000:])
@@ -228,16 +253,21 @@ def main() -> None:
         call([drv, lib, str(seed * 1000 + i), "0", str(m), str(n), str(k)], f"correctness {m}x{n}x{k}")
 
     shapes = TRAIN if args.split == "train" else HOLDOUT
-    units = {}
+    units, gflops = {}, {}
     for i, (m, n, k) in enumerate(shapes):
-        out = call([drv, lib, str(seed * 2000 + i), str(SAMPLES), str(m), str(n), str(k)], f"timing {m}x{n}x{k}")
-        g = float(out.split()[-1])
-        if not (g > 0 and math.isfinite(g)):
-            fail(f"timing {m}x{n}x{k}: bad measurement {g}")
-        units[f"{m}x{n}x{k}"] = round(g, 4)
+        best = {"cand": 0.0, "ref": 0.0}
+        for _ in range(ROUNDS):
+            for name, path in (("ref", ref), ("cand", lib)):
+                out = call([drv, path, str(seed * 2000 + i), str(SAMPLES), str(m), str(n), str(k)], f"timing {m}x{n}x{k}")
+                g = float(out.split()[-1])
+                if not (g > 0 and math.isfinite(g)):
+                    fail(f"timing {m}x{n}x{k}: bad measurement {g}")
+                best[name] = max(best[name], g)
+        units[f"{m}x{n}x{k}"] = round(best["cand"] / best["ref"], 4)
+        gflops[f"{m}x{n}x{k}"] = round(best["cand"], 3)
     score = math.exp(sum(math.log(v) for v in units.values()) / len(units))
     print(json.dumps({"score": round(score, 4), "units": units,
-                      "info": {"split": args.split, "core": core, "samples": SAMPLES,
+                      "info": {"gflops": gflops, "split": args.split, "core": core, "samples": SAMPLES,
                                "seconds": round(time.time() - started, 2)}}))
 
 

@@ -42,3 +42,8 @@ loop is about 1.
 - AVX2/FMA intrinsics (`_mm256_fmadd_ps`, `_mm256_broadcast_ss`), unrolling, prefetching.
 - Clean edge handling for remainders (masked loads/stores or padded packing).
 - Special-casing small shapes, where packing overhead dominates.
+
+
+## Scoring
+
+Each shape is scored as your kernel's speed divided by a fixed reference kernel's speed, both timed alternately on the same core. The score is the geometric mean over shapes, so machine load cancels out. A plain i-k-j loop is 1.0; the naive baseline is about 0.13; single-thread OpenBLAS is about 2.6.

@@ -1,22 +1,46 @@
 {
   "name": "sgemm-single-core",
-  "goal": "Make a single-threaded, single-precision matrix multiply (row-major C = A*B, sizes up to 256) as fast as possible in C on one CPU core. Score is the geometric mean GFLOP/s over several shapes. See README.md for the rules.",
-  "files": ["kernel.c"],
-  "context": ["README.md"],
+  "goal": "Make a single-threaded, single-precision matrix multiply (row-major C = A*B, sizes up to 256) as fast as possible in C on one CPU core. Score is the geometric-mean speedup over a fixed reference kernel timed alongside yours (so machine load cancels out); single-thread OpenBLAS reaches about 2.6. See README.md for the rules.",
+  "files": [
+    "kernel.c"
+  ],
+  "context": [
+    "README.md"
+  ],
   "evaluate": "python3 evaluate.py --split train",
   "holdout": "python3 evaluate.py --split holdout",
   "direction": "maximize",
   "timeoutSec": 60,
-  "limits": { "threads": 1, "memoryMb": 1024 },
-  "references": { "naive baseline (gcc -O3)": 1.23, "blocked ikj loop (sanity check)": 11.0, "numpy/OpenBLAS 1 thread": 34.2 },
+  "limits": {
+    "threads": 1,
+    "memoryMb": 1024
+  },
+  "references": {
+    "naive triple loop": 0.13,
+    "numpy/OpenBLAS 1 thread": 2.59
+  },
   "strategy": "evolve",
-  "agent": { "kind": "claude", "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], "timeoutSec": 600, "effort": "medium" },
-  "search": { "islands": 2, "migrateEvery": 6 },
-  "literature": { "queries": [
-    "CPU GEMM micro-kernel register blocking AVX2 FMA",
-    "BLIS framework packing and micro-kernel design",
-    "Anatomy of high-performance matrix multiplication Goto",
-    "auto-tuning matrix multiplication ATLAS",
-    "LLM-driven kernel optimization code generation performance"
-  ] }
+  "agent": {
+    "kind": "claude",
+    "models": [
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5",
+      "claude-opus-5-5"
+    ],
+    "timeoutSec": 600,
+    "effort": "medium"
+  },
+  "search": {
+    "islands": 2,
+    "migrateEvery": 6
+  },
+  "literature": {
+    "queries": [
+      "CPU GEMM micro-kernel register blocking AVX2 FMA",
+      "BLIS framework packing and micro-kernel design",
+      "Anatomy of high-performance matrix multiplication Goto",
+      "auto-tuning matrix multiplication ATLAS",
+      "LLM-driven kernel optimization code generation performance"
+    ]
+  }
 }
