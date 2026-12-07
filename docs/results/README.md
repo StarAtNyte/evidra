@@ -51,3 +51,28 @@ What the run taught us about the harness (all now fixed):
 Every attempt plateaued around 2.626–2.631, because each program restarted its optimizer
 from scratch under a 60 s budget. Incumbent carry-over (`"carry"`) was added in response;
 see the next run below.
+
+## Single-core SGEMM, sizes up to 256, `examples/matmul`
+
+Score: geometric-mean speedup over a fixed i-k-j reference kernel, timed interleaved on the
+same pinned core, so machine load cancels out. The naive baseline is 0.13×, and single-thread
+OpenBLAS via numpy is 2.59×.
+
+Evidra reached **3.64× at attempt 14** (`matmul_p0014_kernel.c`; about $1.5 of agent spend).
+That attempt was a Haiku explore attempt on literature cards: packing, register tiling, AVX2
+FMA micro-kernel and edge handling.
+
+**Head-to-head check against OpenBLAS:** same pinned core, interleaved, min of 7, compiled
+`-O3 -march=native`. Single-thread `OPENBLAS_NUM_THREADS=1`:
+
+| shapes | Evidra kernel vs OpenBLAS sgemm (via numpy) |
+|---|---|
+| 7 train shapes (64–256) | 1.06–1.10× |
+| 5 holdout shapes (never seen by the search) | 1.02–1.09× |
+| geometric mean, all 12 | **1.061×** |
+| 512³ (outside the task's range) | 0.91× |
+
+**Verdict:** on this CPU (i7-13620H), for single-thread matrices up to 256, the evolved kernel
+is about 6% faster than OpenBLAS, holdout shapes included. numpy's ~1 µs call overhead flatters
+the smallest shapes, but the 128–256 shapes, where overhead is negligible, still show 1.03–1.07×.
+OpenBLAS stays ahead on large matrices. The result is real but narrow: small matrices on one core.
