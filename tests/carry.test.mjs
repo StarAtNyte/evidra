@@ -22,3 +22,16 @@ test("carry: each generation starts from its parent's state", async () => {
   assert.deepEqual(state.programs.map((p) => p.score), [1, 2, 3, 4]);
   assert.equal(state.championId, "p0003");
 });
+
+test("reset keeps the literature and the log a detached run holds open", async () => {
+  const { existsSync, mkdirSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "evidra-reset-"));
+  writeFileSync(join(dir, "p.py"), "print(1)\n");
+  writeFileSync(join(dir, "task.json"), JSON.stringify({ name: "r", goal: "g", files: ["p.py"], evaluate: "true" }));
+  const ws = new Workspace(dir);
+  mkdirSync(join(ws.home, "literature"), { recursive: true });
+  for (const f of ["run.log", "state.json", "literature/cards.json"]) writeFileSync(join(ws.home, f), "x");
+  ws.reset();
+  assert.ok(existsSync(join(ws.home, "run.log")) && existsSync(join(ws.home, "literature/cards.json")));
+  assert.ok(!existsSync(join(ws.home, "state.json")));
+});

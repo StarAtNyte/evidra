@@ -139,7 +139,8 @@ export class Workspace {
   reset(): void {
     if (!existsSync(this.home)) return;
     for (const entry of readdirSync(this.home)) {
-      if (entry !== "literature") rmSync(join(this.home, entry), { recursive: true, force: true });
+      // literature is reusable; run.log is held open by a detached run that may be doing this reset
+      if (entry !== "literature" && entry !== "run.log") rmSync(join(this.home, entry), { recursive: true, force: true });
     }
   }
 }
