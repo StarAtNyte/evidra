@@ -136,7 +136,13 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
         program.score = result.score;
         program.units = result.units;
         program.info = result.info;
-        await gate(ws, state, program, files);
+        const twin = behavioralTwin(state, program);
+        if (twin) {
+          program.status = "duplicate";
+          program.verdict = `behaviorally identical to ${twin.id}: same score on every unit, so the change altered no decision`;
+        } else {
+          await gate(ws, state, program, files);
+        }
       }
     }
   }
@@ -195,6 +201,17 @@ async function gate(ws: Workspace, state: State, program: Program, files: Record
   program.champion = true;
   program.verdict = `new champion (was ${current.id} at ${fmt(current.score)})`;
   state.championId = program.id;
+}
+
+/** A valid program whose per-unit scores (or score, without units) match exactly. */
+function behavioralTwin(state: State, program: Program): Program | undefined {
+  const same = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(a));
+  return state.programs.find((other) => {
+    if (other.status !== "ok" || !same(other.score, program.score)) return false;
+    if (!program.units || !other.units) return !program.units && !other.units;
+    const keys = Object.keys(program.units);
+    return keys.length === Object.keys(other.units).length && keys.every((k) => same(program.units![k], other.units![k]));
+  });
 }
 
 function addLesson(state: State, lesson: string): void {

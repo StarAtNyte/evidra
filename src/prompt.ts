@@ -74,7 +74,7 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
 }
 
 function outcome(p: Program, parent: Program | undefined, maximize: boolean): string {
-  if (p.status === "duplicate") return "rejected as duplicate";
+  if (p.status === "duplicate") return p.verdict.startsWith("behaviorally") ? "no effect: made exactly the same decisions as an existing program" : "rejected as near-identical code";
   if (p.status !== "ok" || p.score === undefined) return `failed (${(p.error ?? p.status).split("\n")[0].slice(0, 100)})`;
   if (parent?.score === undefined) return `score ${fmt(p.score)}`;
   const diff = (p.score - parent.score) * (maximize ? 1 : -1);
