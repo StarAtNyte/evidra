@@ -15,7 +15,7 @@ function task(strategy = "evolve") {
   const dir = mkdtempSync(join(tmpdir(), "evidra-test-"));
   cpSync(join(root, "examples/binpack"), dir, { recursive: true });
   const config = JSON.parse(readFileSync(join(dir, "task.json"), "utf8"));
-  config.agent = { kind: "command", command: `node ${join(root, "tests/fixtures-mutator.mjs")}` };
+  config.agent = { kind: "command", command: `node ${join(root, "tests/fixtures-mutator.mjs")} ${join(mkdtempSync(join(tmpdir(), "evidra-ctr-")), "n")}` };
   config.strategy = strategy;
   writeFileSync(join(dir, "task.json"), JSON.stringify(config));
   return dir;

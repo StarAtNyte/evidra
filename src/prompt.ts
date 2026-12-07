@@ -27,6 +27,11 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
 
   out.push(`## Parent program ${plan.parent.id} (score ${fmt(plan.parent.score)}, family ${plan.parent.family})`);
   out.push("Its files are already in the current directory; edit them in place.");
+  const siblings = state.programs.filter((q) => q.parent === plan.parent.id || q.second === plan.parent.id);
+  if (siblings.length && plan.mode !== "independent") {
+    out.push("", `### Already tried from this parent (${siblings.length}). Do NOT repeat these; build something different.`);
+    for (const q of siblings.slice(-12)) out.push(`- ${q.delta || q.idea} → ${outcome(q, plan.parent, maximize)}`);
+  }
   const weak = weakUnits(plan.parent, maximize);
   if (weak) out.push("", weak);
   if (plan.second) {
@@ -46,9 +51,9 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
       out.push("", "## Technique families tried so far", "| family | attempts | valid | improved parent | best |", "|---|---|---|---|---|");
       for (const fam of families.slice(0, 15)) out.push(`| ${fam.family} | ${fam.attempts} | ${fam.valid} | ${fam.improvements} | ${fmt(fam.best)} |`);
     }
-    const history = state.programs.filter((p) => p.mode !== "baseline").slice(-14);
+    const history = state.programs.filter((p) => p.mode !== "baseline" && p.parent !== plan.parent.id).slice(-14);
     if (history.length) {
-      out.push("", "## Recent attempts: change → outcome versus its parent");
+      out.push("", "## Recent attempts elsewhere in the archive: change → outcome versus its parent");
       for (const p of history) {
         const parent = state.programs.find((q) => q.id === p.parent);
         out.push(`- ${p.id} [${p.family}] ${p.delta || p.idea} → ${outcome(p, parent, maximize)}`);
@@ -74,12 +79,16 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
 }
 
 function outcome(p: Program, parent: Program | undefined, maximize: boolean): string {
-  if (p.status === "duplicate") return p.verdict.startsWith("behaviorally") ? "no effect: made exactly the same decisions as an existing program" : "rejected as near-identical code";
+  if (p.status === "duplicate" && !p.verdict.startsWith("behaviorally")) return "rejected as near-identical code";
+  if (p.status === "duplicate" && p.verdict.startsWith("behaviorally")) {
+    return `no effect: same decisions as ${p.verdict.split(" ")[3]?.replace(":", "")}`;
+  }
   if (p.status !== "ok" || p.score === undefined) return `failed (${(p.error ?? p.status).split("\n")[0].slice(0, 100)})`;
   if (parent?.score === undefined) return `score ${fmt(p.score)}`;
   const diff = (p.score - parent.score) * (maximize ? 1 : -1);
   const tag = diff > 0 ? "IMPROVED" : diff < 0 ? "worse" : "no change";
-  return `${fmt(p.score)} (${tag}, ${diff >= 0 ? "+" : ""}${fmt(diff)})${p.champion ? " ★ champion" : ""}`;
+  const gate = !p.champion && p.verdict.startsWith("better on average") ? " — gain was within noise" : p.verdict.startsWith("overfit") ? " — overfit" : "";
+  return `${fmt(p.score)} (${tag}, ${diff >= 0 ? "+" : ""}${fmt(diff)})${p.champion ? " ★ champion" : gate}`;
 }
 
 function weakUnits(program: Program, maximize: boolean): string | undefined {
