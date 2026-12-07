@@ -8,8 +8,8 @@ the gain is statistically real **and** survives a hidden holdout.
 research → plan → agent edits → novelty check → evaluate → paired gate → holdout gate → record
 ```
 
-About 1,500 lines of TypeScript, no runtime dependencies. The previous, much larger version is
-preserved at the git tag `legacy-v0`.
+About 2,200 lines of TypeScript for the core plus 2,000 for the TUI and web GUI, with no runtime
+dependencies. The previous 42,000-line version is preserved at the git tag `legacy-v0`.
 
 ## Quick start
 
