@@ -8,7 +8,7 @@ State carry-over: if solution.json (written by the parent program) exists in
 the working directory, pack() may start from it. pack() writes its result to
 solution.json so its children can continue from there.
 
-Baseline: a 6x5 grid of equal circles with 4 removed, or the carried solution
+Baseline: a square grid of equal circles (first N kept), or the carried solution
 if that is better.
 """
 import json
@@ -37,8 +37,9 @@ def save_state(c: np.ndarray) -> None:
 
 
 def grid() -> np.ndarray:
-    r = 1.0 / 12.0
-    centers = [((2 * i + 1) * r, (2 * j + 1) * 0.1) for j in range(5) for i in range(6)][:N]
+    k = int(np.ceil(np.sqrt(N)))  # k x k grid of equal circles, first N kept
+    r = 1.0 / (2 * k)
+    centers = [((2 * i + 1) * r, (2 * j + 1) * r) for j in range(k) for i in range(k)][:N]
     return np.array([(x, y, r) for x, y in centers])
 
 
