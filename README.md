@@ -33,6 +33,7 @@ Real runs on small CPU-only challenges, each checked on data the search never sa
 | challenge | result | spend |
 |---|---|---|
 | Circle packing, n=26 | **2.6359830848**, the best known, exact-arithmetic valid; above AlphaEvolve's 2.63586 | $0.76 |
+| Circle packing, n=32 | **2.9395727712**, the best known to 12 digits, exact-arithmetic valid; above AlphaEvolve's 2.937944 | $0.86 |
 | Single-core SGEMM, sizes up to 256 | **1.06× single-thread OpenBLAS** (12 shapes including holdout); loses at 512³ | $3.3 |
 | Char-level LM in numpy, 20 s budget | **1.52–1.65 bits/char**, beating xz primed with the training text by about 0.3 on every split | $1.8 |
 | Online bin packing (Weibull) | beats the 2025 ab-WorstFit heuristic at n=1000 (significant), not at n=5000 | $2.9 |

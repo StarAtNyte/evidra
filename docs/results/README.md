@@ -166,3 +166,22 @@ improvement over ab-WorstFit in percentage points of excess bins, mean ± 95% CI
   is a significant **loss** on 12 fresh instances. This is why every claim here is re-checked.
 - **Verdict:** ab-WorstFit remains the best rule we know of for large instances on this
   distribution. Evidra's evolved rules beat it only during the first ~1000 items.
+
+### Circle packing, n=32
+
+The same task with N=32 (the other size AlphaEvolve reported), 14 attempts, **$0.86**:
+
+| | sum of radii |
+|---|---|
+| AlphaEvolve 2025 | 2.937944 |
+| best known (Packomania csqv; also AlphaEvolve v2, CodeEvolve, FICO Xpress) | 2.939572771205 |
+| **Evidra p0009** (`circlepack32_solution.json`) | **2.9395727712062625** |
+
+- **Valid as is:** the packing passes an exact rational-arithmetic check with no shrinking.
+- **A match, not a new record:** it agrees with the record to 12 digits, and the 1.3e-12
+  excess is within the published 12-decimal rounding.
+- **Lineage:** Haiku did most of the work: penalty continuation, then an elite pool with basin
+  hopping, then lattice-template starts. Opus contributed one crossover. Every step carried the
+  incumbent forward.
+- **Records for n ≤ 40 are probably optimal.** Matching them shows the method finds optima
+  cheaply. Beating them is likely impossible.
