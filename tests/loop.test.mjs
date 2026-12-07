@@ -40,7 +40,7 @@ test("loop records baseline, attempts, duplicates, invalid programs and gates th
   // resume continues numbering
   // the director ran (default every 8 attempts would not trigger yet; the config below sets 3)
   assert.ok(state.hypotheses?.length >= 2, "director wrote hypotheses");
-  assert.ok(state.hypotheses.every((h) => ["open", "supported", "refuted", "inconclusive"].includes(h.status)));
+  assert.ok(state.hypotheses.every((h) => ["open", "supported", "promising", "refuted"].includes(h.status)));
   const again = await runLoop(ws, { iterations: 2 });
   assert.equal(again.programs.length, 9);
   assert.match(render(again, ws.task, 100), /champion/);

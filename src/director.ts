@@ -48,18 +48,17 @@ export function nextHypothesis(state: State): Hypothesis | undefined {
   return (state.hypotheses ?? []).filter((h) => h.status === "open").sort((a, b) => a.tests.length - b.tests.length || a.createdAt - b.createdAt)[0];
 }
 
-/** Verdict after a test: supported if it produced a champion, refuted after two valid tests that
- *  did not beat their parents; invalid tests leave it open (the idea was not really tried). */
+/** Verdict after each test. Supported: produced a champion. Promising: beat its parent but did
+ *  not clear the champion gate. Refuted: a valid implementation did not beat its parent.
+ *  Invalid attempts leave it open, since the idea was not actually tried. */
 export function recordTest(state: State, id: string, program: Program, parent: Program, maximize: boolean): void {
   const h = state.hypotheses?.find((x) => x.id === id);
   if (!h) return;
   h.tests.push(program.id);
-  if (program.champion) { h.status = "supported"; return; }
-  const valid = h.tests.map((t) => state.programs.find((p) => p.id === t) ?? program).filter((p) => p.status === "ok" && p.score !== undefined);
-  const beat = program.status === "ok" && program.score !== undefined && parent.score !== undefined && better(program.score, parent.score, maximize);
-  if (beat) h.status = "inconclusive"; // helped its parent but not enough to become champion
-  else if (valid.length >= 2) h.status = "refuted";
-  else if (h.tests.length >= 3) h.status = "inconclusive";
+  if (program.status !== "ok" || program.score === undefined) return;
+  if (program.champion) h.status = "supported";
+  else if (parent.score !== undefined && better(program.score, parent.score, maximize)) h.status = h.status === "supported" ? h.status : "promising";
+  else if (h.status === "open") h.status = "refuted";
 }
 
 function directorPrompt(ws: Workspace): string {
@@ -72,7 +71,7 @@ function directorPrompt(ws: Workspace): string {
     "- Each must be concrete enough for an engineer to implement in one attempt, and must not be a near-repeat of anything in the record.",
     "- Prefer hypotheses that would teach us the most: mechanisms, not parameter tweaks.",
     "- At least one should be a genuinely new direction (a different algorithmic idea or a principled derivation), not a refinement.",
-    "- Do not repeat refuted hypotheses; you may refine an inconclusive one if you say what is different.",
+    "- Do not repeat refuted hypotheses unless you name what was wrong with the test. Build on supported and promising ones.",
     "", "Write `hypotheses.json`:",
     "```json",
     '[{"text": "what to change, concretely", "rationale": "why the record suggests it should help", "prediction": "expected effect on the score, e.g. -0.05 or +0.002, and on which units", "family": "short-kebab-label"}]',

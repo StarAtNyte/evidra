@@ -174,7 +174,7 @@ export interface Hypothesis {
   rationale: string;
   prediction: string;
   family: string;
-  status: "open" | "supported" | "refuted" | "inconclusive";
+  status: "open" | "supported" | "promising" | "refuted";
   tests: string[];
   createdAt: number;
 }
