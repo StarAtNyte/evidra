@@ -27,7 +27,7 @@ test("reset keeps the literature and the log a detached run holds open", async (
   const { existsSync, mkdirSync } = await import("node:fs");
   const dir = mkdtempSync(join(tmpdir(), "evidra-reset-"));
   writeFileSync(join(dir, "p.py"), "print(1)\n");
-  writeFileSync(join(dir, "task.json"), JSON.stringify({ name: "r", goal: "g", files: ["p.py"], evaluate: "true" }));
+  writeFileSync(join(dir, "task.json"), JSON.stringify({ name: "r", goal: "g", files: ["p.py"], evaluate: "true", direction: "maximize" }));
   const ws = new Workspace(dir);
   mkdirSync(join(ws.home, "literature"), { recursive: true });
   for (const f of ["run.log", "state.json", "literature/cards.json"]) writeFileSync(join(ws.home, f), "x");
