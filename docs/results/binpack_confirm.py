@@ -4,7 +4,7 @@ from evaluate import instance, pack, CAPACITY
 def load(path):
     spec = importlib.util.spec_from_file_location("h"+str(abs(hash(path))), path); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m.priority
 paths = sys.argv[1:]; fs = [load(p) for p in paths]
-for label, seeds, n in [("300 x n=1000", range(70000, 70300), 1000), ("20 x n=5000", range(80000, 80020), 5000)]:
+for label, seeds, n in [("300 x n=1000", range(70000, 70300), 1000), ("40 x n=5000", range(80000, 80040), 5000), ("12 x n=10000", range(90000, 90012), 10000)]:
     res = {p: [] for p in paths}
     for seed in seeds:
         items = instance(seed, n); bound = math.ceil(items.sum()/CAPACITY)

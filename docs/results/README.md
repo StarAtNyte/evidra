@@ -144,3 +144,25 @@ It ran 36 attempts for $6.27 and produced **no new champion**.
   at every scale stays open.
 - The director had kept writing new agendas faster than explore attempts could test them
   (20 hypotheses, 14 untested). It now waits until the open agenda is mostly tested.
+
+### Follow-up 2: a structural-redesign campaign, checked on fresh seeds
+
+This campaign allowed whole redesigns: 45% of attempts were exploratory and constant tweaks
+were steered against. It ran 36 attempts for $6.63 with no gated champion. The two best
+attempts were checked on fresh seeds at every scale with `binpack_confirm.py`. Values are
+improvement over ab-WorstFit in percentage points of excess bins, mean ± 95% CI:
+
+| | 300 × n=1000 | 40 × n=5000 | 12 × n=10000 |
+|---|---|---|---|
+| p0036 (follow-up 1's best) | +0.053 ± 0.031 | −0.025 ± 0.030 | **−0.056 ± 0.026** |
+| p0032: Weibull-derived adaptive dead-zone threshold | +0.116 ± 0.034 | −0.034 ± 0.037 | **−0.120 ± 0.059** |
+| **p0034: regime switch** (evolved rule, then ab-WorstFit after 1000 items) | **+0.118 ± 0.034** | +0.008 ± 0.026 | −0.004 ± 0.029 |
+
+- **p0034** (`binpack_regime_switch_p0034.py`) is significantly better than ab-WorstFit at
+  n=1000 and statistically tied at n=5000 and n=10000. It never loses significantly, but it ties
+  at scale by construction, since after 1000 items it *is* ab-WorstFit. So it is not a new
+  large-scale algorithm.
+- The fresh seeds also reversed one holdout finding. p0036's n=10000 holdout win (4 instances)
+  is a significant **loss** on 12 fresh instances. This is why every claim here is re-checked.
+- **Verdict:** ab-WorstFit remains the best rule we know of for large instances on this
+  distribution. Evidra's evolved rules beat it only during the first ~1000 items.
