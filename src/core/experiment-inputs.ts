@@ -1,4 +1,5 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, symlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface StageExperimentInputsOptions {
@@ -99,4 +100,62 @@ export function stageExperimentInputs(options: StageExperimentInputsOptions): vo
 
   for (const path of options.dataPaths ?? []) stage(path, "data");
   for (const path of options.supportFiles ?? []) stage(path, "support");
+}
+
+export interface LinkWorktreePathsOptions {
+  projectRoot: string;
+  worktreeRoot: string;
+  workspaceRoot: string;
+  links: string[];
+}
+
+export interface LinkWorktreePathsResult {
+  linked: string[];
+  /** Declared links whose source does not exist in the main checkout. */
+  missing: string[];
+  /** Declared links that already exist in the worktree (tracked or previously linked) and were left alone. */
+  skipped: string[];
+}
+
+/**
+ * Symlink git-ignored environment and data paths (for example `.venv`, `runs`,
+ * `data`) from the main checkout into an experiment worktree. Git worktrees only
+ * contain tracked files, so an evaluator that needs these cannot start there.
+ * The links are excluded from git status through the shared info/exclude file.
+ */
+export function linkWorktreePaths(options: LinkWorktreePathsOptions): LinkWorktreePathsResult {
+  const result: LinkWorktreePathsResult = { linked: [], missing: [], skipped: [] };
+  if (!options.links.length) return result;
+  const projectRoot = realpathSync(resolve(options.projectRoot));
+  const worktreeRoot = realpathSync(resolve(options.worktreeRoot));
+  const workspaceRoot = realpathSync(resolve(options.workspaceRoot));
+  const workspaceRelative = relative(projectRoot, workspaceRoot);
+  const excludes: string[] = [];
+  for (const declared of options.links) {
+    if (!declared.trim() || isAbsolute(declared)) throw new Error(`Declared worktree link must be a non-empty relative path: ${declared}`);
+    const source = resolve(workspaceRoot, declared);
+    if (!inside(workspaceRoot, source) || source === workspaceRoot) throw new Error(`Declared worktree link escapes the workspace: ${declared}`);
+    const destination = resolve(worktreeRoot, workspaceRelative, declared);
+    if (!inside(worktreeRoot, destination) || destination === worktreeRoot) throw new Error(`Declared worktree link escapes the isolated worktree: ${declared}`);
+    if (!existsSync(source)) { result.missing.push(declared); continue; }
+    let present = false;
+    try { lstatSync(destination); present = true; } catch { /* absent */ }
+    if (present) { result.skipped.push(declared); continue; }
+    mkdirSync(dirname(destination), { recursive: true });
+    symlinkSync(source, destination);
+    result.linked.push(declared);
+    excludes.push(`/${join(workspaceRelative, declared).split(sep).join("/").replace(/\/+$/, "")}`);
+  }
+  if (excludes.length) {
+    const common = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: worktreeRoot, encoding: "utf8" });
+    if (common.status === 0 && common.stdout.trim()) {
+      const infoDir = join(resolve(worktreeRoot, common.stdout.trim()), "info");
+      const excludeFile = join(infoDir, "exclude");
+      mkdirSync(infoDir, { recursive: true });
+      const existing = existsSync(excludeFile) ? readFileSync(excludeFile, "utf8").split(/\r?\n/) : [];
+      const fresh = excludes.filter((line) => !existing.includes(line));
+      if (fresh.length) appendFileSync(excludeFile, `${existing.length && existing[existing.length - 1] !== "" ? "\n" : ""}${fresh.join("\n")}\n`);
+    }
+  }
+  return result;
 }

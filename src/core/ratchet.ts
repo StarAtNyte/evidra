@@ -1,3 +1,5 @@
+import { directorFailureView, failureEvidenceFromPayload } from "./failure-evidence.js";
+
 export interface RatchetObservation {
   id: string;
   metric: number;
@@ -67,6 +69,12 @@ export interface ExperimentLogEntry {
   status: string;
   metric: number | null;
   kept: boolean;
+  /** The evaluator could not run (infrastructure). Says nothing about the idea; never counted as an attempt. */
+  infra?: boolean;
+  /** No metric was produced, so the idea was not evaluated (not refuted). */
+  unevaluated?: boolean;
+  /** Why the evaluation failed, with the command, exit code and output tail, for the director. */
+  failure?: ReturnType<typeof directorFailureView>;
 }
 
 /** Method family names are free text from the director; compare them case- and space-insensitively. */
@@ -86,11 +94,21 @@ function campaignAttempts(store: SearchStore, metricName: string, since?: string
   const runs = new Map(store.runs().map((run) => [run.id, run.payload as { metrics?: Record<string, unknown> }]));
   const hypotheses = new Map(store.hypotheses().map((entry) => [entry.id, entry.payload as { title?: unknown; formulationFamily?: unknown }]));
   const start = since ? Date.parse(since) : undefined;
+  const failures = new Map<string, ReturnType<typeof failureEvidenceFromPayload>>();
+  for (const event of store.eventsByType("experiment.evaluator.failure")) {
+    const payload = event.payload as { experimentId?: unknown; evidence?: unknown } | undefined;
+    if (typeof payload?.experimentId === "string") failures.set(payload.experimentId, failureEvidenceFromPayload(payload.evidence));
+  }
   return store.experiments()
     .filter((entry) => start === undefined || !entry.createdAt || Date.parse(entry.createdAt) >= start)
     .sort((left, right) => (left.createdAt ?? "").localeCompare(right.createdAt ?? ""))
     .map((entry): ExperimentLogEntry => {
-      const payload = entry.payload as { hypothesisId?: unknown; status?: unknown; runId?: unknown };
+      const payload = entry.payload as { hypothesisId?: unknown; status?: unknown; runId?: unknown; infraFailure?: unknown };
+      // Failure evidence only describes an experiment that is still unevaluated; a retry that
+      // produced a result (screened, completed, rejected) supersedes it.
+      const stillFailing = payload.status === "proposed" || payload.status === "failed";
+      const evidence = stillFailing ? failures.get(entry.id) : undefined;
+      const infra = stillFailing && (Boolean(payload.infraFailure) || evidence?.kind === "infra");
       const hypothesis = typeof payload.hypothesisId === "string" ? hypotheses.get(payload.hypothesisId) : undefined;
       const value = typeof payload.runId === "string" ? runs.get(payload.runId)?.metrics?.[metricName] : undefined;
       return {
@@ -100,6 +118,8 @@ function campaignAttempts(store: SearchStore, metricName: string, since?: string
         status: typeof payload.status === "string" ? payload.status : "unknown",
         metric: typeof value === "number" && Number.isFinite(value) ? value : null,
         kept: champions.has(entry.id),
+        ...(infra ? { infra: true } : {}),
+        ...(evidence && typeof value !== "number" ? { unevaluated: true, failure: directorFailureView(evidence) } : {}),
       };
     });
 }
@@ -140,6 +160,8 @@ export function familySummaries(entries: readonly ExperimentLogEntry[], directio
   const families = new Map<string, FamilySummary>();
   for (const entry of entries) {
     if (entry.status !== "completed" && entry.status !== "failed") continue;
+    // An evaluator that could not run is not an attempt: it must not age or cool down a family.
+    if (entry.infra) continue;
     const summary = families.get(entry.family) ?? { family: entry.family, attempts: 0, best: null, attemptsSinceImprovement: 0, young: true };
     summary.attempts += 1;
     const improves = entry.metric !== null && (!summary.best || (direction === "minimize" ? entry.metric < summary.best.metric : entry.metric > summary.best.metric));
@@ -157,7 +179,7 @@ export function familySummaries(entries: readonly ExperimentLogEntry[], directio
 
 /** True when the last EXPLORATION_PERIOD - 1 attempts all went to mature families. */
 export function isExplorationTurn(entries: readonly ExperimentLogEntry[]): boolean {
-  const attempts = entries.filter((entry) => entry.status === "completed" || entry.status === "failed");
+  const attempts = entries.filter((entry) => (entry.status === "completed" || entry.status === "failed") && !entry.infra);
   const window = EXPLORATION_PERIOD - 1;
   if (attempts.length < window) return false;
   const seen = new Map<string, number>();

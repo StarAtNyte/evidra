@@ -38,6 +38,9 @@ verified the rest.)
 - `evaluator.holdoutCommand`: hidden-data evaluator; champion only if no holdout regression. Never shown to agents.
 - `execution.reducedValidationCommand`: cheap screen used by scout; without it, scout variants run the full evaluator.
 - `execution.dataPaths` / `supportFiles`: untracked data/files copied into each worktree.
+- `execution.worktreeLinks`: git-ignored paths the evaluator needs (`[".venv","runs","data"]`), symlinked from the
+  main checkout into every worktree. Without it an evaluator that needs ignored files fails in the isolated worktree.
+- `execution.evaluatorPreflight` (default true): see "Pre-flight and evaluator failures" below.
 - Also available: `maxParallelExperiments`, `smokeCommand`, `verificationCommand(s)`, `requiredArtifacts`.
 
 ## Launch
@@ -68,6 +71,16 @@ Useful flags: `--skip-baseline` (reuse recorded baseline), `--model` (default gp
   Check the extraction with `--dry-run`, then read it with `evidra history ledger [--json] [--class id]`.
   Re-importing a changed file supersedes its earlier records. Import before the first campaign cycle.
 - Results: `evidra improvements [--verify]` (hash-chained ratchet ledger, also `.sota/IMPROVEMENTS.md`).
+
+## Pre-flight and evaluator failures
+- Before the first experiment (and after any `competition.json` change) Evidra runs `reducedValidationCommand`
+  (else `evaluator.command`) in a throwaway worktree and needs a parsable metric. If it fails, the campaign pauses
+  with the command, exit code and last output lines. Check by hand: `evidra launch evaluator-preflight`. Typical fix:
+  list `.venv`, `runs`, `data` in `execution.worktreeLinks`.
+- A screen or run with no metric stores its command, exit code and last 40 output lines (`experiment.evaluator.failure`
+  event, ledger `reason`) and is shown to the director as UNEVALUATED, not refuted. Infrastructure failures (cannot
+  start, missing file/interpreter, timeout, OOM) get verdict `infra_failed`, no cooldown, no attempt counted, and one
+  automatic retry once a fresh pre-flight passes; they never count toward the "unchanged active decisions" pause.
 
 ## Resume / control
 ```bash
@@ -114,7 +127,8 @@ then `evidra challenge resume` (the daemon attaches to it). Finished experiment 
 - Default autonomy is `safe`: experiments are only proposed ("held by SAFE permissions ... ready for explicit
   approval") and nothing runs unattended. Use `--autonomy fast` for unattended runs (resume can change it).
 - Commit the competition files before `init`/experiments; worktrees are cut from the committed HEAD. Untracked
-  data must be listed in `execution.dataPaths` / `supportFiles`.
+  data must be listed in `execution.dataPaths` / `supportFiles`; ignored environments or datasets the evaluator reads
+  go in `execution.worktreeLinks`.
 - `npm install` modifies `package-lock.json`; leave it out of commits.
 - `doctor` reports podman/slurm/modal-auth missing: irrelevant for `--executor local`.
 - Short budgets (5m) are smoke tests: each cycle takes minutes of LLM time and ~50k+ tokens.

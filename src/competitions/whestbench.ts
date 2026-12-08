@@ -56,6 +56,7 @@ export const whestbenchConfig: CompetitionConfig = {
     requiredArtifacts: [],
     dataPaths: [".whest-data/metadata.json", ".whest-data/data"],
     supportFiles: ["evaluate_batched.py"],
+    worktreeLinks: [],
   },
   submission: {
     platform: "command",

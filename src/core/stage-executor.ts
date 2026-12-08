@@ -109,7 +109,8 @@ export function persistExecutionStageResult(options: {
     command: resolvedCommand,
     cwd: resolvedCwd,
   });
-  return recorded;
+  // The persisted run keeps logs as artifacts; callers still need the (redacted) output to explain a failure.
+  return { ...recorded, stdout, stderr };
 }
 
 /** Run an optional cheap validation command without requiring final-run artifacts. */

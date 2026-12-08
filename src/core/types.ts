@@ -240,6 +240,12 @@ export const CompetitionConfigSchema = z.object({
     dataPaths: z.array(z.string().min(1)).default([]),
     /** Immutable workspace-local files needed by evaluators but absent from Git worktrees. */
     supportFiles: z.array(z.string().min(1)).default([]),
+    /** Workspace-relative paths (for example ".venv", "runs", "data") that are git-ignored in the main checkout
+     * but needed by the evaluator. Each is symlinked from the main checkout into every experiment worktree,
+     * not copied, so large environments and datasets are shared. */
+    worktreeLinks: z.array(z.string().min(1)).default([]),
+    /** Run the evaluator in a throwaway worktree before the first experiment and after any competition.json change. Default on. */
+    evaluatorPreflight: z.boolean().optional(),
   }).optional(),
   validation: z.object({
     primarySplit: z.string().min(1).default("mini"),

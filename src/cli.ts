@@ -113,7 +113,8 @@ import { discoverAutoLabTasks } from "./core/autolab.js";
 import { learnPromotionPolicy, promotionObservations } from "./core/promotion-learning.js";
 import { compareHarnesses, compareProviderRoutes, compareSearchPolicies, evaluateHarnessComponentAblations, evaluateHarnessGeneralization, evaluateHarnessRetention, evaluateProviderGeneralization, harnessParetoFrontier, parseHarnessTrial, scoreHarnessTrials, scoreSearchPolicies, validateBenchmarkProtocol, type HarnessTrial } from "./core/harness-scorecard.js";
 import { captureProtectedFiles, changedProtectedFiles } from "./core/integrity.js";
-import { stageExperimentInputs } from "./core/experiment-inputs.js";
+import { linkWorktreePaths, stageExperimentInputs } from "./core/experiment-inputs.js";
+import { captureFailureEvidence, UNEVALUATED_NOTICE, failureReason, latestFailureEvidence, recentOutcomesAllInfra, type EvaluationOutcome, type FailureEvidence } from "./core/failure-evidence.js";
 import { assessHypothesisQuality } from "./core/hypothesis-quality.js";
 import { assessResearchDecisionRubric } from "./core/research-rubric.js";
 import { assertValidationPolicy, lockValidationPolicy, readValidationPolicyLock, unlockValidationPolicy } from "./core/validation-lock.js";
@@ -288,6 +289,11 @@ function requireCompetitionContract(adapter: ReturnType<typeof activeCompetition
  */
 function stageDeclaredExperimentData(worktree: string, paths: string[], sourceRoot = root, supportFiles: string[] = []): void {
   stageExperimentInputs({ projectRoot: root, worktreeRoot: worktree, worktreeBase: worktreeBasePath(root), workspaceRoot: sourceRoot, dataPaths: paths, supportFiles });
+  const links = activeCompetition().config.execution?.worktreeLinks ?? [];
+  if (links.length) {
+    const linked = linkWorktreePaths({ projectRoot: root, worktreeRoot: worktree, workspaceRoot: sourceRoot, links });
+    if (linked.missing.length) console.warn(`execution.worktreeLinks: not found in the main checkout, not linked: ${linked.missing.join(", ")}`);
+  }
 }
 
 function streamProcessOutput(stream: "stdout" | "stderr", chunk: string): void {
@@ -527,7 +533,7 @@ function scoutReferenceScreen(store: ResearchStore, policy: ScoutPolicy): number
  * covered, so a one-split screen is compared with the same split of the
  * reference rather than with a differently-scoped aggregate.
  */
-function scoutScreenEvidence(store: ResearchStore, config: ReturnType<typeof activeCompetition>["config"], experimentIds: string[]): Array<{ experimentId: string; runId?: string; valid: boolean; metric?: number; improvement: number | null; mode: string; referenceId?: string; ci?: { lower: number; upper: number; confidence: number; matched: number; probabilityImproved: number }; note?: string }> {
+function scoutScreenEvidence(store: ResearchStore, config: ReturnType<typeof activeCompetition>["config"], experimentIds: string[]): Array<{ experimentId: string; runId?: string; valid: boolean; metric?: number; improvement: number | null; mode: string; referenceId?: string; ci?: { lower: number; upper: number; confidence: number; matched: number; probabilityImproved: number }; note?: string; failure?: FailureEvidence }> {
   const championId = championExperimentIds(store, activeCampaignStart(store)).at(-1);
   const championRunId = championId ? (store.experiments().find((entry) => entry.id === championId)?.payload as { runId?: unknown } | undefined)?.runId : undefined;
   const championPath = typeof championRunId === "string" ? unitScoresArtifactPath((store.runs().find((run) => run.id === championRunId)?.payload as { artifacts?: unknown } | undefined)?.artifacts) : undefined;
@@ -540,7 +546,10 @@ function scoutScreenEvidence(store: ResearchStore, config: ReturnType<typeof act
     const screen = store.eventsByType("experiment.screening.completed").reverse().find((event) => (event.payload as { experimentId?: unknown }).experimentId === experimentId)?.payload as { runId?: unknown; metric?: unknown; unitScoresPath?: unknown } | undefined;
     const metric = typeof screen?.metric === "number" && Number.isFinite(screen.metric) ? screen.metric : undefined;
     const runId = typeof screen?.runId === "string" ? screen.runId : undefined;
-    if (!screen || metric === undefined) return { experimentId, runId, valid: false, improvement: null, mode: "reduced_screen", note: "screen failed or reported no metric" };
+    if (!screen || metric === undefined) {
+      const failure = experimentFailureEvidence(store, experimentId);
+      return { experimentId, runId, valid: false, improvement: null, mode: "reduced_screen", note: failure ? failureReason(failure) : "screen failed or reported no metric", ...(failure ? { failure } : {}) };
+    }
     const candidatePath = typeof screen.unitScoresPath === "string" ? screen.unitScoresPath : undefined;
     const evidence = pairedRatchetEvidence(config, referencePath, candidatePath, policy);
     if (evidence.paired && evidence.paired.matched >= policy.minUnits) {
@@ -556,12 +565,12 @@ function scoutScreenEvidence(store: ResearchStore, config: ReturnType<typeof act
 function judgeScoutScreens(resultStore: ResearchStore, config: ReturnType<typeof activeCompetition>["config"], policy: ScoutPolicy, experimentIds: string[], describe: (experimentId: string) => { techniqueClass: string; family: string; title: string }): { promoted: string[] } {
   const adapter = { config };
       const screens = scoutScreenEvidence(resultStore, adapter.config, experimentIds);
-      const promotion = promoteScoutScreens(screens.map((screen) => ({ experimentId: screen.experimentId, metric: screen.improvement ?? undefined, valid: screen.valid && screen.improvement !== null, ...(screen.ci ? { rank: screen.ci.lower } : {}) })), policy, "maximize", 0);
+      const promotion = promoteScoutScreens(screens.map((screen) => ({ experimentId: screen.experimentId, metric: screen.improvement ?? undefined, valid: screen.valid && screen.improvement !== null, ...(screen.ci ? { rank: screen.ci.lower } : {}), ...(!screen.valid && screen.note ? { failureReason: screen.note } : {}) })), policy, "maximize", 0);
       for (const decision of promotion.decisions) {
         const screen = screens.find((entry) => entry.experimentId === decision.experimentId)!;
         const described = describe(decision.experimentId);
-        resultStore.appendEvent("research.scout.recorded", { experimentId: decision.experimentId, stage: "screen", improvement: screen.improvement, valid: screen.valid, promoted: decision.promoted, reason: decision.reason, mode: screen.mode, metric: screen.metric ?? null, ...described });
-        appendImprovement(stateDirectory, { campaignStartedAt: activeCampaignStart(resultStore), experimentId: decision.experimentId, runId: screen.runId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: screen.referenceId, candidateMetric: screen.metric ?? null, improvement: screen.improvement, accepted: decision.promoted, verdict: decision.promoted ? "promoted" : screen.valid ? "screened_out" : "screen_failed", mode: screen.mode, reason: `${decision.reason}${screen.note ? `; ${screen.note}` : ""}`, ...(screen.ci ? { ci: screen.ci } : {}) });
+        resultStore.appendEvent("research.scout.recorded", { experimentId: decision.experimentId, stage: "screen", improvement: screen.improvement, valid: screen.valid, promoted: decision.promoted, reason: decision.reason, mode: screen.mode, metric: screen.metric ?? null, ...(screen.failure?.kind === "infra" ? { infra: true } : {}), ...(screen.failure ? { unevaluated: true } : {}), ...described });
+        appendImprovement(stateDirectory, { campaignStartedAt: activeCampaignStart(resultStore), experimentId: decision.experimentId, runId: screen.runId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: screen.referenceId, candidateMetric: screen.metric ?? null, improvement: screen.improvement, accepted: decision.promoted, verdict: decision.promoted ? "promoted" : screen.valid ? "screened_out" : screen.failure?.kind === "infra" ? "infra_failed" : "screen_failed", mode: screen.mode, reason: `${decision.reason}${screen.note && screen.valid ? `; ${screen.note}` : ""}`, ...(screen.ci ? { ci: screen.ci } : {}) });
         console.log(`${decision.promoted ? "PROMOTE" : "drop   "} ${described.title} [${described.techniqueClass}] improvement ${screen.improvement ?? "n/a"} (${screen.mode}${screen.ci ? ` CI [${screen.ci.lower.toPrecision(3)}, ${screen.ci.upper.toPrecision(3)}]` : ""}) - ${decision.reason}`);
       }
   return promotion;
@@ -576,7 +585,7 @@ function campaignScoutLedger(store: ResearchStore, metric: { name: string; direc
   const covered = new Set(scoutEntriesAll.map((entry) => entry.experimentId));
   const attempts = campaignSearchState(store, metric).experimentLog
     .filter((entry) => !covered.has(entry.experimentId) && (entry.status === "completed" || entry.status === "failed" || entry.status === "rejected" || entry.status === "screened"))
-    .map((entry) => ({ experimentId: entry.experimentId, techniqueClass: classifyTechnique({ family: entry.family, title: entry.idea }), family: entry.family, title: entry.idea, stage: "full" as const, improvement: null, valid: entry.status === "completed", accepted: entry.kept }));
+    .map((entry) => ({ experimentId: entry.experimentId, techniqueClass: classifyTechnique({ family: entry.family, title: entry.idea }), family: entry.family, title: entry.idea, stage: "full" as const, improvement: null, valid: entry.status === "completed", accepted: entry.kept, ...(entry.infra ? { infra: true } : {}) }));
   return [...attempts, ...scoutEntries];
 }
 
@@ -3210,7 +3219,8 @@ scout.command("run")
       // Stagger worker start so their store migrations do not contend for the SQLite write lock.
       await new Promise((resolve) => setTimeout(resolve, worker * 5_000));
       for (let next = queue.shift(); next; next = queue.shift()) {
-        runs.set(next.experimentId, (await cli(["experiment", "run", next.experimentId, ...(hasReduced ? ["--reduced-only"] : [])])).exitCode);
+        const nextId = next.experimentId;
+        runs.set(nextId, (await withInfraRetry(nextId, () => cli(["experiment", "run", nextId, ...(hasReduced ? ["--reduced-only"] : [])]))).exitCode);
       }
     }));
     const resultStore = new ResearchStore(statePath);
@@ -5973,6 +5983,20 @@ research
         break;
       }
       cycle += 1;
+      if (adapter.id !== "local-research") {
+        const evaluatorCheck = await runEvaluatorPreflight(adapter);
+        if (!evaluatorCheck.ok) {
+          campaign = pauseCampaign(campaign);
+          const blockedStore = new ResearchStore(statePath);
+          blockedStore.saveCampaign(campaign);
+          blockedStore.setSchedulerState({ status: "paused", mode, currentStep: "evaluator-preflight-failed" });
+          blockedStore.appendEvent("research.preflight.blocked", { cycle, reason: evaluatorCheck.reason.slice(0, 4000) });
+          blockedStore.appendEvent("research.attention.raised", { id: "evaluator-preflight", severity: "critical", kind: "evaluator-preflight", summary: "Evaluator cannot produce a metric in a fresh worktree; campaign paused before spending director cycles", next: "evidra launch evaluator-preflight" });
+          blockedStore.close();
+          console.log(`\n${evaluatorCheck.reason}\n\nCampaign paused. Fix the evaluator environment, then resume.`);
+          break;
+        }
+      }
       if (mode === "challenge") await ingestCompetitionSources(adapter);
       const store = new ResearchStore(statePath);
       if (!store.project()) store.createProject({ id: `evidra-${adapter.id}`, name: adapter.config.name, competitionId: adapter.id, config: adapter.config });
@@ -6332,7 +6356,7 @@ research
         budgetRemainingMinutes: Math.max(0, campaign.budgetMinutes - campaignElapsedMinutes(campaign)),
         benchmarkRegression,
         environmentDrift,
-        searchStagnation: priorStagnation.stagnant,
+        searchStagnation: priorStagnation.stagnant && !recentOutcomesAllInfra(campaignEvaluationOutcomes(store)),
         metricPlateau: goalProgress.pivotRequired,
         allocationFocus: allocation.focus,
         allocationPriority: allocation.priority,
@@ -6878,6 +6902,7 @@ research
           const directorScoutPolicy = campaignScoutPolicy(verifiedStateStore, adapter.config, options.scout);
           const scoutContext = directorScoutPolicy.enabled ? scoutBrief(campaignScoutLedger(verifiedStateStore, adapter.config.metric), directorScoutPolicy) : null;
           const priorContext = priorBrief(priorResultRecords(verifiedStateStore));
+          const failureContext = evaluatorFailureContext(verifiedStateStore, experimentHistory.experimentLog);
           const lossAnalysis = campaignLossAnalysis(verifiedStateStore, adapter.config, experimentHistory.champion?.experimentId);
           if (lossAnalysis && "brief" in lossAnalysis) ideationAnalysis.set(stateDirectory, analysisNumbersFromBrief(lossAnalysis.brief));
           const ideationContext = campaignIdeationContext(stateDirectory, verifiedStateStore, adapter.config);
@@ -6887,7 +6912,7 @@ research
             verifiedStateStore.appendEvent("research.loss_analysis.failed", { cycle, error: lossAnalysis.error });
           }
           verifiedStateStore.close();
-          decision = await runResearchDirector(agentObjective, { project: activeProject, competition: adapter.config, ...experimentHistory, ...(scoutContext ? { scout: scoutContext } : {}), ...(priorContext ? { priorResults: priorContext } : {}), ...(lossAnalysis && "brief" in lossAnalysis ? { lossAnalysis: lossAnalysis.brief } : {}), ...(ideationContext ? { ideation: ideationContext } : {}), constraints: { research_agents_no_file_edits: true, no_submission: true, controller_executes_isolated_experiments: autonomyPolicy(autonomy).canRunIsolatedExperiments }, recentEvents, researchSources, observation, authoritativeEvidence: researchMemory.authoritativeObservations, ultimateGoal: campaign.goal, phaseGoal: phaseGoal ?? null, verifiedState, allocation, evidenceConflicts, laneReports, laneToolResults: laneToolObservationContext(laneReports), crossPollination, agentRoleReviews, researchMemory, experienceReplay: replayContext, literatureFrontier, harnessBenchmarkEvidence, harnessEvolutionPlan, harnessAdaptationAgenda: harnessAdaptationAgenda ?? null, openCriticConstraint, adaptiveHarnessPolicy: adaptiveHarness, goalProgress, triggerContext: campaign.triggerContext ? { eventType: campaign.triggerContext.eventType, eventCreatedAt: campaign.triggerContext.eventCreatedAt, trust: "external_wakeup_signal" } : null }, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, modelPool: researchModelPool, reasoningEffort: options.thinking, timeoutMs: agentTimeoutMs, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, cwd: root, taskId: cycleTaskId, goalId: phaseGoal?.id ?? null, parentTaskId: cycleTaskId, executeTool: researchToolExecutor(adapter, autonomy), maxToolRounds: adaptiveHarness.maxToolRounds, maxToolAttempts: adaptiveHarness.maxToolAttempts, maxAgentAttempts: adaptiveHarness.maxToolAttempts, onToolCall: toolTrace.onToolCall, onToolResult: toolTrace.onToolResult, onActivity: toolTrace.onActivity, onAssistant: toolTrace.onAssistant, onUsage: recordAgentUsage, onToolBudgetExhausted: (details) => {
+          decision = await runResearchDirector(agentObjective, { project: activeProject, competition: adapter.config, ...experimentHistory, ...(scoutContext ? { scout: scoutContext } : {}), ...(failureContext ? { evaluatorFailures: failureContext } : {}), ...(priorContext ? { priorResults: priorContext } : {}), ...(lossAnalysis && "brief" in lossAnalysis ? { lossAnalysis: lossAnalysis.brief } : {}), ...(ideationContext ? { ideation: ideationContext } : {}), constraints: { research_agents_no_file_edits: true, no_submission: true, controller_executes_isolated_experiments: autonomyPolicy(autonomy).canRunIsolatedExperiments }, recentEvents, researchSources, observation, authoritativeEvidence: researchMemory.authoritativeObservations, ultimateGoal: campaign.goal, phaseGoal: phaseGoal ?? null, verifiedState, allocation, evidenceConflicts, laneReports, laneToolResults: laneToolObservationContext(laneReports), crossPollination, agentRoleReviews, researchMemory, experienceReplay: replayContext, literatureFrontier, harnessBenchmarkEvidence, harnessEvolutionPlan, harnessAdaptationAgenda: harnessAdaptationAgenda ?? null, openCriticConstraint, adaptiveHarnessPolicy: adaptiveHarness, goalProgress, triggerContext: campaign.triggerContext ? { eventType: campaign.triggerContext.eventType, eventCreatedAt: campaign.triggerContext.eventCreatedAt, trust: "external_wakeup_signal" } : null }, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, modelPool: researchModelPool, reasoningEffort: options.thinking, timeoutMs: agentTimeoutMs, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, cwd: root, taskId: cycleTaskId, goalId: phaseGoal?.id ?? null, parentTaskId: cycleTaskId, executeTool: researchToolExecutor(adapter, autonomy), maxToolRounds: adaptiveHarness.maxToolRounds, maxToolAttempts: adaptiveHarness.maxToolAttempts, maxAgentAttempts: adaptiveHarness.maxToolAttempts, onToolCall: toolTrace.onToolCall, onToolResult: toolTrace.onToolResult, onActivity: toolTrace.onActivity, onAssistant: toolTrace.onAssistant, onUsage: recordAgentUsage, onToolBudgetExhausted: (details) => {
             const exhaustedStore = new ResearchStore(statePath);
             exhaustedStore.appendEvent("research.director.tool_budget.exhausted", { cycle, goalId: phaseGoal?.id ?? null, ...details });
             exhaustedStore.close();
@@ -7567,7 +7592,7 @@ research
             try {
               await implementCampaignHypothesis(root, experimentId, selectedHypothesis, manifest, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, thinking: options.thinking, fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", protectedCommands: [adapter.config.evaluator.command], workspaceRelativePath: relative(root, adapter.workspacePath(root)), autonomy: autonomy as AutonomyLevel });
               if (candidateHalvingEnabled) {
-                run = await runCampaignExperiment(root, experimentId, "reduced", campaignRemainingMs(campaign));
+                run = await withInfraRetry(experimentId, () => runCampaignExperiment(root, experimentId, "reduced", campaignRemainingMs(campaign)));
                 const screenStore = new ResearchStore(statePath);
                 const screenEvent = screenStore.eventsByType("experiment.screening.completed").reverse().find((event) => (event.payload as { experimentId?: unknown }).experimentId === experimentId);
                 const screenPayload = screenEvent?.payload as { metric?: unknown; metrics?: unknown } | undefined;
@@ -7580,7 +7605,7 @@ research
                 screenStore.close();
                 return;
               }
-              run = await runCampaignExperiment(root, experimentId, "all", campaignRemainingMs(campaign));
+              run = await withInfraRetry(experimentId, () => runCampaignExperiment(root, experimentId, "all", campaignRemainingMs(campaign)));
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               const failedImplementationStore = new ResearchStore(statePath);
@@ -7641,9 +7666,11 @@ research
           for (const screenDecision of scoutPromotion.decisions) {
             const described = scoutCandidateDescription(screenDecision.experimentId);
             const screened = screenedCandidates.find((entry) => entry.experimentId === screenDecision.experimentId);
-            promotionStore.appendEvent("research.scout.recorded", { cycle, experimentId: screenDecision.experimentId, stage: "screen", improvement: screenDecision.improvement, valid: screened?.valid === true, promoted: screenDecision.promoted, reason: screenDecision.reason, referenceScreen: referenceScreen ?? null, metric: screened?.metric ?? null, ...described });
+            const screenFailure = screened?.valid === true ? undefined : experimentFailureEvidence(promotionStore, screenDecision.experimentId);
+            const screenReason = screenFailure ? failureReason(screenFailure) : screenDecision.reason;
+            promotionStore.appendEvent("research.scout.recorded", { cycle, experimentId: screenDecision.experimentId, stage: "screen", improvement: screenDecision.improvement, valid: screened?.valid === true, promoted: screenDecision.promoted, reason: screenReason, ...(screenFailure?.kind === "infra" ? { infra: true } : {}), ...(screenFailure ? { unevaluated: true } : {}), referenceScreen: referenceScreen ?? null, metric: screened?.metric ?? null, ...described });
             try {
-              appendImprovement(stateDirectory, { campaignStartedAt: campaign.startedAt, experimentId: screenDecision.experimentId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: referenceScreen === undefined ? undefined : "reference-screen", referenceMetric: referenceScreen ?? null, candidateMetric: screened?.metric ?? null, improvement: screenDecision.improvement, accepted: screenDecision.promoted, verdict: screenDecision.promoted ? "promoted" : screened?.valid ? "screened_out" : "screen_failed", mode: "reduced_screen", reason: screenDecision.reason });
+              appendImprovement(stateDirectory, { campaignStartedAt: campaign.startedAt, experimentId: screenDecision.experimentId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: referenceScreen === undefined ? undefined : "reference-screen", referenceMetric: referenceScreen ?? null, candidateMetric: screened?.metric ?? null, improvement: screenDecision.improvement, accepted: screenDecision.promoted, verdict: screenDecision.promoted ? "promoted" : screened?.valid ? "screened_out" : screenFailure?.kind === "infra" ? "infra_failed" : "screen_failed", mode: "reduced_screen", reason: screenReason });
             } catch (error) {
               promotionStore.appendEvent("experiment.improvement_ledger.failed", { experimentId: screenDecision.experimentId, error: error instanceof Error ? error.message : String(error) });
             }
@@ -7652,7 +7679,7 @@ research
         promotionStore.appendEvent("research.portfolio.screening_promoted", { cycle, stage: screeningStage.index, candidates: screenedCandidates, promoted, retainCount: screeningStage.retainCount, direction: adapter.config.metric.direction, ...(scoutSelected ? { policy: "scout" } : {}) });
         promotionStore.close();
         for (const candidate of screenedCandidates.filter((entry) => promoted.includes(entry.experimentId))) {
-          const fullRun = await runCampaignExperiment(root, candidate.experimentId, "full-after-screen", campaignRemainingMs(campaign));
+          const fullRun = await withInfraRetry(candidate.experimentId, () => runCampaignExperiment(root, candidate.experimentId, "full-after-screen", campaignRemainingMs(campaign)));
           await finalizeAutonomousRun(candidate.experimentId, fullRun);
           if (fullRun.exitCode === 0) await executeQueuedHarnessRetest(candidate.experimentId);
         }
@@ -7711,7 +7738,16 @@ research
       decisionStore.appendEvent("research.capability_outcome", { ...routingOutcome, objective, predictedTier: route.tier, servedProvider: options.provider, servedModel: selectedModel, lanes: laneReports.map((lane) => ({ role: lane.role, provider: lane.provider, model: lane.model, status: lane.status })), quality: researchQuality.overall, gaps: researchGaps, laneCount: laneReports.length });
       if (researchQuality.overall !== "PASS") decisionStore.appendEvent("trajectory.capability_gaps", { trajectoryType: "research", quality: researchQuality, objective });
       const recentDecisions = recordsForCampaign(decisionStore.decisions(), campaign.startedAt).map((entry) => entry.payload as Awaited<ReturnType<typeof runResearchDirector>>).slice(0, 3);
-      const stagnation = detectStagnation(recentDecisions);
+      let stagnation = detectStagnation(recentDecisions);
+      if (stagnation.stagnant && recentOutcomesAllInfra(campaignEvaluationOutcomes(decisionStore))) {
+        // Repeated inspect/no-hypothesis decisions after nothing but evaluator infrastructure failures are not
+        // a stalled search: the ideas were never evaluated. Re-check the pre-flight and let the director try
+        // again with the failure evidence attached instead of pausing.
+        const recheck = await runEvaluatorPreflight(adapter, { force: true });
+        decisionStore.appendEvent("research.stagnation.suppressed_infra", { cycle, signature: stagnation.signature, cycles: stagnation.cycles, preflight: recheck.ok ? "passed" : "failed", detail: recheck.reason.slice(0, 1500) });
+        console.log(`\nRepeated decisions follow infrastructure-only evaluator failures; not counted as stagnation. Pre-flight ${recheck.ok ? "passed" : "FAILED"}.${recheck.ok ? "" : `\n${recheck.reason}`}`);
+        stagnation = { ...stagnation, stagnant: false };
+      }
       const stopPolicy = assessStopPolicy({
         stopCondition: campaign.stopCondition,
         rewards: searchRewardEvents.map((event) => {
@@ -8058,6 +8094,10 @@ program.command("baseline")
     const parsed = parseMetricOutput(result.stdout, adapter.config.metric.name);
     const metric = parsed.metrics[adapter.config.metric.name] ?? null;
     recordBaselineEvidence(store, root, result, metric, parsed.metrics, parsed.metricsByFold, unitScoreFiles(adapter.config, result.cwd));
+    if (result.exitCode !== 0 || metric === null) {
+      const evidence = recordFailureEvidence(store, adapter.config, "baseline", "baseline", { command, exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, durationSeconds: result.durationMs / 1000 });
+      console.error(`Baseline ${result.exitCode !== 0 ? "failed" : "reported no metric"}: ${failureReason(evidence, 40)}`);
+    }
     store.close();
     if (result.exitCode !== 0) process.exitCode = result.exitCode;
   });
@@ -8420,6 +8460,19 @@ function recordLaunchFailure(store: ResearchStore, config: CompetitionConfig, ex
   if (systemic.systemic && !launchHalt()) haltLaunches(store, { reason: `${systemic.experiments.length} experiments failed identically: ${systemic.signature}`, signature: systemic.signature, experiments: systemic.experiments });
   return classification;
 }
+/**
+ * Capture why an evaluator run failed or produced no metric (command, exit code, last ~40 lines of
+ * output, infra-vs-idea classification) and store it as an event the ledger and the director read.
+ */
+function recordFailureEvidence(store: ResearchStore, config: CompetitionConfig, experimentId: string, stage: string, outcome: { command: string[]; exitCode: number | null; stdout?: string; stderr?: string; durationSeconds?: number; failureClass?: string }): FailureEvidence {
+  const evidence = captureFailureEvidence({ stage, ...outcome, policy: resolveLaunchPolicy(config.launch) });
+  store.appendEvent("experiment.evaluator.failure", { experimentId, stage, kind: evidence.kind, reason: evidence.reason, evidence });
+  return evidence;
+}
+/** Latest captured evaluator failure for an experiment, if any. */
+function experimentFailureEvidence(store: ResearchStore, experimentId: string): FailureEvidence | undefined {
+  return latestFailureEvidence(store.eventsByType("experiment.evaluator.failure"), experimentId);
+}
 /** Measured resources of a run (evaluator stdout, else the contract's time file) checked against hosted limits. */
 function runResourceVerdict(config: CompetitionConfig, stdout: string | undefined, cwd: string, options: { ignoreWall?: boolean } = {}): (ResourceVerdict & { peakRssMb?: number; wallSeconds?: number }) | undefined {
   const contract = resolveEnvContract(config.launch?.contract);
@@ -8432,6 +8485,107 @@ function runResourceVerdict(config: CompetitionConfig, stdout: string | undefine
   const checked = checkResources(resources, options.ignoreWall && contract.hosted ? { ...contract, hosted: { ...contract.hosted, wallSeconds: undefined } } : contract);
   return { ...checked, ...resources };
 }
+/** Evaluation outcomes (failures vs results) of the active campaign, for the infrastructure-only pause guard. */
+function campaignEvaluationOutcomes(store: ResearchStore): EvaluationOutcome[] {
+  const since = activeCampaignStart(store);
+  const within = (event: { createdAt?: string }): boolean => !since || !event.createdAt || Date.parse(event.createdAt) >= Date.parse(since);
+  const failures = store.eventsByType("experiment.evaluator.failure").filter(within).map((event) => ({ at: event.createdAt ?? "", infra: (event.payload as { kind?: unknown }).kind === "infra" }));
+  const results = [...store.eventsByType("experiment.screening.completed"), ...store.eventsByType("experiment.ratchet.checked")].filter(within).map((event) => ({ at: event.createdAt ?? "", infra: false }));
+  return [...failures, ...results];
+}
+
+/** Unevaluated recent attempts, with their captured evidence, for the director's context. */
+function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<ReturnType<typeof campaignSearchState>["experimentLog"][number]>): Record<string, unknown> | undefined {
+  const unevaluated = log.filter((entry) => entry.unevaluated).slice(-8);
+  if (!unevaluated.length) return undefined;
+  const lastPreflight = [...store.eventsByType("preflight.evaluator.completed").map((event) => ({ ok: true, event })), ...store.eventsByType("preflight.evaluator.failed").map((event) => ({ ok: false, event }))]
+    .sort((left, right) => String((left.event.payload as { at?: unknown }).at ?? "").localeCompare(String((right.event.payload as { at?: unknown }).at ?? ""))).at(-1);
+  return {
+    notice: UNEVALUATED_NOTICE,
+    instruction: "These ideas were NOT evaluated. If failureKind is infra, the evaluator could not run; Evidra re-checks the pre-flight and retries them once, so do not propose a dependency or environment change yourself and do not stop. Keep proposing new hypotheses; you may re-propose an unevaluated idea. Read outputTail for the real cause before explaining a failure.",
+    evaluatorPreflight: lastPreflight ? { passed: lastPreflight.ok, at: (lastPreflight.event.payload as { at?: unknown }).at ?? null } : null,
+    attempts: unevaluated.map((entry) => ({ experimentId: entry.experimentId, idea: entry.idea, status: entry.status, ...entry.failure })),
+  };
+}
+
+/**
+ * Pre-flight: create a throwaway worktree from the champion, run the reduced validation command (else the
+ * evaluator) there and require a parsable metric, so an evaluator that cannot start in an isolated worktree
+ * is found before any director cycle is spent. Cached per competition config; a changed config re-runs it.
+ */
+async function runEvaluatorPreflight(adapter: ReturnType<typeof activeCompetition>, options: { force?: boolean } = {}): Promise<{ ok: boolean; reason: string; cached?: boolean; evidence?: FailureEvidence }> {
+  const config = adapter.config;
+  const command = config.execution?.reducedValidationCommand ?? config.evaluator.command;
+  if (config.execution?.evaluatorPreflight === false) return { ok: true, reason: "evaluator pre-flight disabled by execution.evaluatorPreflight", cached: true };
+  const metricName = config.metric.name;
+  const fingerprint = createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 16);
+  const cacheStore = new ResearchStore(statePath);
+  try {
+    const completed = cacheStore.eventsByType("preflight.evaluator.completed").at(-1)?.payload as { fingerprint?: string; at?: string } | undefined;
+    const failed = cacheStore.eventsByType("preflight.evaluator.failed").at(-1)?.payload as { at?: string } | undefined;
+    if (!options.force && completed?.fingerprint === fingerprint && !(failed?.at && completed.at && failed.at > completed.at)) return { ok: true, reason: "evaluator pre-flight already passed for this competition.json", cached: true };
+  } finally { cacheStore.close(); }
+  const id = `preflight_${Date.now()}`;
+  let worktree: string | undefined;
+  let outcome: { exitCode: number | null; stdout: string; stderr: string; durationMs?: number };
+  let metric: number | undefined;
+  try {
+    worktree = await ensureWorktree(root, root, id);
+    await seedFromParent(worktree, id, "");
+    stageDeclaredExperimentData(worktree, config.execution?.dataPaths ?? [], adapter.workspacePath(root), config.execution?.supportFiles ?? []);
+    const cwd = join(worktree, relative(root, adapter.workspacePath(root)));
+    const environment = safeWorkerEnvironment({ ...(config.execution?.environment ?? {}) });
+    outcome = await runProcess(command, cwd, config.evaluatorTimeoutMinutes * 60_000, undefined, undefined, environment).catch((error) => processFailureResult(command, cwd, error));
+    metric = outcome.exitCode === 0 ? parseMetricOutput(outcome.stdout, metricName).metrics[metricName] : undefined;
+  } catch (error) {
+    outcome = { exitCode: 127, stdout: "", stderr: `could not prepare the pre-flight worktree: ${error instanceof Error ? error.message : String(error)}` };
+  } finally {
+    if (worktree) {
+      await runProcess(["git", "worktree", "remove", "--force", worktree], root, 60_000).catch(() => undefined);
+      rmSync(worktree, { recursive: true, force: true });
+    }
+  }
+  const store = new ResearchStore(statePath);
+  try {
+    if (typeof metric === "number" && Number.isFinite(metric)) {
+      store.appendEvent("preflight.evaluator.completed", { fingerprint, at: new Date().toISOString(), command, metric });
+      return { ok: true, reason: `evaluator pre-flight passed (${metricName} ${metric})` };
+    }
+    const evidence = captureFailureEvidence({ stage: "preflight", command, exitCode: outcome.exitCode, stdout: outcome.stdout, stderr: outcome.stderr, durationSeconds: outcome.durationMs !== undefined ? outcome.durationMs / 1000 : undefined, policy: resolveLaunchPolicy(config.launch) });
+    store.appendEvent("preflight.evaluator.failed", { fingerprint, at: new Date().toISOString(), evidence });
+    const reason = [
+      `Evaluator pre-flight failed: the evaluator could not produce a parsable ${metricName} in a fresh worktree, so no experiment can be scored.`,
+      `command: ${command.join(" ")}`,
+      `exit code: ${evidence.exitCode ?? "n/a"} (${evidence.kind === "infra" ? "infrastructure" : "no metric"}: ${evidence.reason})`,
+      `last output:\n${evidence.outputTail || "(no output)"}`,
+      "Fix: add the git-ignored paths the evaluator needs (for example .venv, runs, data) to execution.worktreeLinks (symlinked into each worktree) or execution.dataPaths (copied), then rerun `evidra launch evaluator-preflight`.",
+    ].join("\n");
+    return { ok: false, reason, evidence };
+  } finally { store.close(); }
+}
+
+/** Run an experiment stage; one infrastructure failure is retried once after a fresh pre-flight passes. */
+async function withInfraRetry<T extends { exitCode: number }>(experimentId: string, run: () => Promise<T>): Promise<T> {
+  const first = await run();
+  if (first.exitCode === 0) return first;
+  const store = new ResearchStore(statePath);
+  let retry = false;
+  try {
+    const evidence = experimentFailureEvidence(store, experimentId);
+    const retried = store.eventsByType("experiment.infra.retry").some((event) => (event.payload as { experimentId?: unknown }).experimentId === experimentId);
+    retry = evidence?.kind === "infra" && !retried;
+    if (retry) store.appendEvent("experiment.infra.retry", { experimentId, reason: evidence?.reason ?? "", exitCode: evidence?.exitCode ?? null });
+  } finally { store.close(); }
+  if (!retry) return first;
+  const check = await runEvaluatorPreflight(activeCompetition(), { force: true });
+  const outcomeStore = new ResearchStore(statePath);
+  outcomeStore.appendEvent(check.ok ? "experiment.infra.retry_started" : "experiment.infra.retry_blocked", { experimentId, reason: check.ok ? check.reason : check.reason.slice(0, 1500) });
+  outcomeStore.close();
+  if (!check.ok) { console.log(`Experiment ${experimentId}: infrastructure failure not retried; pre-flight still failing.\n${check.reason}`); return first; }
+  console.log(`Experiment ${experimentId}: infrastructure failure, pre-flight passes now; retrying once.`);
+  return run();
+}
+
 const launch = new Command("launch").description("Launch-path safety: preflight the exact launch chain, show or clear a systemic halt, check candidate readiness");
 launch.command("preflight").description("Run the configured no-op preflight through the launch chain now (ignores the cache)").action(async () => {
   const adapter = activeCompetition();
@@ -8442,6 +8596,11 @@ launch.command("preflight").description("Run the configured no-op preflight thro
   const result = await runLaunchPreflight({ ...adapter.config, launch: { ...adapter.config.launch, preflightTtlMinutes: 0 } }, environment, adapter.workspacePath(root));
   console.log(`${result.ok ? "OK" : "FAILED"}: ${result.reason}`);
   if (result.output.trim()) console.log(result.output.trim());
+  if (!result.ok) process.exitCode = 1;
+});
+launch.command("evaluator-preflight").description("Run the reduced validation command (else the evaluator) in a throwaway worktree from the champion and require a parsable metric").action(async () => {
+  const result = await runEvaluatorPreflight(activeCompetition(), { force: true });
+  console.log(`${result.ok ? "OK" : "FAILED"}: ${result.reason}`);
   if (!result.ok) process.exitCode = 1;
 });
 launch.command("status").description("Show halt state, recent launch failures and candidate readiness").option("--json", "machine-readable").action((options: { json?: boolean }) => {
@@ -8862,13 +9021,14 @@ experiment.command("run")
       const reducedStore = new ResearchStore(statePath);
       reducedStore.appendEvent(reduced.status === "completed" ? "experiment.stage.reduced_validation.completed" : "experiment.stage.reduced_validation.failed", { experimentId: id, runId: reduced.runId, metricEligible: reduced.status === "completed", metric: reduced.status === "completed" ? reduced.metrics[primaryMetricName] ?? null : null, reportedMetric: reduced.metrics[primaryMetricName] ?? null, exitCode: reduced.exitCode, failureClass: reduced.failureClass ?? null, command: reducedCommand });
       if (reduced.status !== "completed") {
-        const launchFailure = recordLaunchFailure(reducedStore, adapter.config, id, "reduced_validation", { exitCode: reduced.exitCode ?? null, output: `${reduced.stderr ?? ""}\n${reduced.stdout ?? ""}`, durationSeconds: reducedResult.durationSeconds });
-        const infra = launchFailure.kind === "infra";
+        const launchFailure = recordLaunchFailure(reducedStore, adapter.config, id, "reduced_validation", { exitCode: reduced.exitCode ?? null, output: `${reducedResult.stderr ?? ""}\n${reducedResult.stdout ?? ""}`, durationSeconds: reducedResult.durationSeconds });
+        const failureEvidence = recordFailureEvidence(reducedStore, adapter.config, id, "reduced_validation", { command: reducedResult.command ?? reducedCommand, exitCode: reduced.exitCode ?? null, stdout: reducedResult.stdout, stderr: reducedResult.stderr, durationSeconds: reducedResult.durationSeconds, failureClass: reducedResult.failureClass });
+        const infra = launchFailure.kind === "infra" || failureEvidence.kind === "infra";
         const parked = infra || Boolean(reducedStage.escalated);
-        reducedStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: parked ? "proposed" : "failed", ...(infra ? { infraFailure: launchFailure.reason } : {}), ...(reducedStage.escalated ? { escalated: reducedStage.escalated } : {}), ...(reducedStage.diagnosis ? { repairDiagnosis: reducedStage.diagnosis } : {}), executionPlan } });
+        reducedStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: parked ? "proposed" : "failed", ...(infra ? { infraFailure: launchFailure.kind === "infra" ? launchFailure.reason : failureEvidence.reason } : {}), ...(reducedStage.escalated ? { escalated: reducedStage.escalated } : {}), ...(reducedStage.diagnosis ? { repairDiagnosis: reducedStage.diagnosis } : {}), executionPlan } });
         reducedStore.close();
         if (parked) process.exitCode = 75;
-        throw new Error(`${reducedStage.escalated ? `Escalated (${reducedStage.escalated}); not counted as a result` : infra ? "Launch-path failure (not an experiment result; no attempt counted)" : "Reduced validation failed"} (${reduced.exitCode}): ${infra ? launchFailure.reason : reducedStage.diagnosis ?? (reduced.stderr || reduced.stdout)}`);
+        throw new Error(`${reducedStage.escalated ? `Escalated (${reducedStage.escalated}); not counted as a result` : infra ? "Launch-path failure (not an experiment result; no attempt counted)" : "Reduced validation failed"} (${reduced.exitCode}): ${failureReason(failureEvidence, 12)}${!infra && reducedStage.diagnosis ? `; ${reducedStage.diagnosis}` : ""}`);
       }
       leaveRepairMode(reducedStore, "a reduced stage completed");
       const reducedResources = runResourceVerdict(adapter.config, reducedResult.stdout, reducedResult.cwd ?? experimentCwd, { ignoreWall: true });
@@ -9004,11 +9164,12 @@ experiment.command("run")
       const routeStore = new ResearchStore(statePath);
       routeStore.appendEvent("experiment.recovery.route_changed", { experimentId: id, runId: result.runId, attempts: attempt, ...route });
       const launchFailure = recordLaunchFailure(routeStore, adapter.config, id, "full_validation", { exitCode: result.exitCode ?? null, output: `${result.stderr ?? ""}\n${result.stdout ?? ""}`, durationSeconds: result.durationSeconds });
-      if (launchFailure.kind === "infra" || fullStage.escalated) {
-        routeStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: "proposed", ...(launchFailure.kind === "infra" ? { infraFailure: launchFailure.reason } : {}), ...(fullStage.escalated ? { escalated: fullStage.escalated } : {}), executionPlan } });
+      const fullFailureEvidence = recordFailureEvidence(routeStore, adapter.config, id, "full_validation", { command: result.command ?? command, exitCode: result.exitCode ?? null, stdout: result.stdout, stderr: result.stderr, durationSeconds: result.durationSeconds, failureClass: result.failureClass });
+      if (launchFailure.kind === "infra" || fullFailureEvidence.kind === "infra" || fullStage.escalated) {
+        routeStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: "proposed", ...(launchFailure.kind === "infra" || fullFailureEvidence.kind === "infra" ? { infraFailure: launchFailure.kind === "infra" ? launchFailure.reason : fullFailureEvidence.reason } : {}), ...(fullStage.escalated ? { escalated: fullStage.escalated } : {}), executionPlan } });
         routeStore.close();
         process.exitCode = 75;
-        throw new Error(`${fullStage.escalated ? `Escalated (${fullStage.escalated})` : `Launch-path failure: ${launchFailure.reason}`}; not an experiment result, no attempt counted.`);
+        throw new Error(`${fullStage.escalated ? `Escalated (${fullStage.escalated})` : `Launch-path failure: ${failureReason(fullFailureEvidence, 12)}`}; not an experiment result, no attempt counted.`);
       }
       if (fullStage.diagnosis) routeStore.appendEvent("repair.exhausted", { experimentId: id, stage: "full_validation", diagnosis: fullStage.diagnosis });
       routeStore.close();
