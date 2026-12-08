@@ -185,3 +185,27 @@ The same task with N=32 (the other size AlphaEvolve reported), 14 attempts, **$0
   incumbent forward.
 - **Records for n ≤ 40 are probably optimal.** Matching them shows the method finds optima
   cheaply. Beating them is likely impossible.
+
+## First autocorrelation inequality (upper bound on C1), `examples/autocorr`, a negative result
+
+The score is exact for step functions: 2N·max(h⊛h)/(Σh)², lower is better. The run started from
+the constant function (2.0) and took 24 attempts for $1.60.
+
+| | upper bound on C1 |
+|---|---|
+| Matolcsi–Vinuesa 2010 | 1.50992 |
+| AlphaEvolve 2025 | 1.5053 |
+| TTT-Discover 2026 | 1.50286 |
+| best known (late 2026, 262,144 steps) | ≈1.50266 |
+| **Evidra p0023** (32,768 steps) | **1.513809** |
+
+- **Fast start, then a plateau:** 2.0 → 1.5147 in one attempt. After attempt 7, the score crept
+  from 1.513817 to only 1.513809.
+- **The director's agenda worked as intended:** three hypotheses were supported, all of them
+  optimizer changes (sequential LP, an inequality-correct polish, an augmented Lagrangian on
+  the epigraph form). Each produced a champion, but only within the same basin.
+- **Why it stalled:** carry-over polishes one basin. Every attempt inherited the incumbent's
+  heights, so no attempt explored a different basin. The two fresh-basin hypotheses (h03, h08)
+  were still untested when the budget ran out. Carry-over is right for polishing (it reached
+  the circle-packing optima) but wrong for this landscape. The good constructions here are
+  highly irregular, and they come from many independent long runs.
