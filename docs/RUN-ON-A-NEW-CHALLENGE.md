@@ -40,7 +40,8 @@ verified the rest.)
 - `execution.dataPaths` / `supportFiles`: untracked data/files copied into each worktree.
 - `execution.worktreeLinks`: git-ignored paths the evaluator needs (`[".venv","runs","data"]`), symlinked from the
   main checkout into every worktree. Without it an evaluator that needs ignored files fails in the isolated worktree.
-- `execution.evaluatorPreflight` (default true): see "Pre-flight and evaluator failures" below.
+- `execution.evaluatorPreflight` (default true) and `execution.preflightFull` (default false; also pre-flight the full
+  `evaluator.command` when a reduced command exists): see "Pre-flight and evaluator failures" below.
 - Also available: `maxParallelExperiments`, `smokeCommand`, `verificationCommand(s)`, `requiredArtifacts`.
 
 ## Launch
@@ -73,10 +74,14 @@ Useful flags: `--skip-baseline` (reuse recorded baseline), `--model` (default gp
 - Results: `evidra improvements [--verify]` (hash-chained ratchet ledger, also `.sota/IMPROVEMENTS.md`).
 
 ## Pre-flight and evaluator failures
-- Before the first experiment (and after any `competition.json` change) Evidra runs `reducedValidationCommand`
-  (else `evaluator.command`) in a throwaway worktree and needs a parsable metric. If it fails, the campaign pauses
-  with the command, exit code and last output lines. Check by hand: `evidra launch evaluator-preflight`. Typical fix:
-  list `.venv`, `runs`, `data` in `execution.worktreeLinks`.
+- Before the first experiment (and after any `competition.json` change) Evidra runs every command a cycle can run in a
+  throwaway worktree, with the real stage's environment, links and metric parsing: `smokeCommand`,
+  `reducedValidationCommand`, `evaluator.command` (only if there is no reduced command or `execution.preflightFull`
+  is true) and `holdoutCommand`. Each must print a finite primary metric, so make smoke and holdout commands print a
+  score line. Per command it reports ok/fail, seconds and metric; results are cached per (config hash, command). If
+  any fail, the campaign pauses at cycle start with all failures listed together (command, exit code, last output
+  lines). Check by hand: `evidra launch evaluator-preflight`. Typical fix: list `.venv`, `runs`, `data` in
+  `execution.worktreeLinks`.
 - A screen or run with no metric stores its command, exit code and last 40 output lines (`experiment.evaluator.failure`
   event, ledger `reason`) and is shown to the director as UNEVALUATED, not refuted. Infrastructure failures (cannot
   start, missing file/interpreter, timeout, OOM) get verdict `infra_failed`, no cooldown, no attempt counted, and one

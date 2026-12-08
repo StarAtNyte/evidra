@@ -249,6 +249,8 @@ export const CompetitionConfigSchema = z.object({
     memoryHint: z.string().min(1).optional(),
     /** Run the evaluator in a throwaway worktree before the first experiment and after any competition.json change. Default on. */
     evaluatorPreflight: z.boolean().optional(),
+    /** Also run evaluator.command (a full evaluation, possibly slow) in the pre-flight when a reducedValidationCommand exists. Default off. */
+    preflightFull: z.boolean().optional(),
   }).optional(),
   validation: z.object({
     primarySplit: z.string().min(1).default("mini"),

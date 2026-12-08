@@ -63,6 +63,7 @@ import { packEvidence } from "./core/evidence-pack.js";
 import { sha256File } from "./core/evidence.js";
 import { preserveInterruptedImplementation, captureImplementationSnapshot, captureVerificationSourcePin, implementationChanged, implementationEditRetryPrompt, implementationRetryPrompt, resolveImplementationPaths, seedImplementationArtifacts, seedImplementationSource, seedVerificationImplementation, verifyImplementationSnapshot, type ImplementationSnapshot, type PinnedImplementationArtifact } from "./core/implementation-guard.js";
 import { captureEnvironment } from "./core/environment.js";
+import { planPreflightCommands, formatPreflightReport, type PreflightCommand, type PreflightCommandResult } from "./core/preflight-plan.js";
 import { ensureWorktree, worktreeBasePath } from "./core/worktree.js";
 import { registerDaemon } from "./daemon-cli.js";
 import { compareRuns } from "./core/statistics.js";
@@ -403,12 +404,17 @@ function activeCampaignStart(store: ResearchStore): string | undefined {
   return typeof startedAt === "string" ? startedAt : undefined;
 }
 
-/** Run a holdout evaluator and parse the primary metric; undefined when it fails or reports none. */
-async function holdoutMetricFor(cwd: string, command: string[], environment: NodeJS.ProcessEnv, metricName: string, timeoutMinutes: number): Promise<number | undefined> {
+/** Run a holdout evaluator and parse the primary metric from its stdout. */
+async function holdoutRun(cwd: string, command: string[], environment: NodeJS.ProcessEnv, metricName: string, timeoutMinutes: number): Promise<{ result: Awaited<ReturnType<typeof runProcess>>; metric: number | undefined }> {
   const result = await runProcess(command, cwd, timeoutMinutes * 60_000, undefined, undefined, environment);
-  if (result.exitCode !== 0) return undefined;
+  if (result.exitCode !== 0) return { result, metric: undefined };
   const metric = parseMetricOutput(result.stdout, metricName).metrics[metricName];
-  return typeof metric === "number" && Number.isFinite(metric) ? metric : undefined;
+  return { result, metric: typeof metric === "number" && Number.isFinite(metric) ? metric : undefined };
+}
+
+/** Holdout metric; undefined when the command fails or reports none. */
+async function holdoutMetricFor(cwd: string, command: string[], environment: NodeJS.ProcessEnv, metricName: string, timeoutMinutes: number): Promise<number | undefined> {
+  return (await holdoutRun(cwd, command, environment, metricName, timeoutMinutes)).metric;
 }
 
 /**
@@ -8525,36 +8531,75 @@ function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<Return
 }
 
 /**
- * Pre-flight: create a throwaway worktree from the champion, run the reduced validation command (else the
- * evaluator) there and require a parsable metric, so an evaluator that cannot start in an isolated worktree
- * is found before any director cycle is spent. Cached per competition config; a changed config re-runs it.
+ * Pre-flight: create a throwaway worktree from the champion and run EVERY declared command a cycle can run
+ * (smoke, reduced validation, evaluator when there is no reduced command or execution.preflightFull, holdout)
+ * through the same stage runner, environment and metric parsing the real stage uses, requiring a parsable
+ * metric from each. All failures are listed together, before any director cycle is spent. Cached per
+ * (competition.json hash, command); a changed config re-runs everything.
  */
-async function runEvaluatorPreflight(adapter: ReturnType<typeof activeCompetition>, options: { force?: boolean } = {}): Promise<{ ok: boolean; reason: string; cached?: boolean; evidence?: FailureEvidence }> {
+async function runEvaluatorPreflight(adapter: ReturnType<typeof activeCompetition>, options: { force?: boolean } = {}): Promise<{ ok: boolean; reason: string; cached?: boolean; evidence?: FailureEvidence; results?: PreflightCommandResult[] }> {
   const config = adapter.config;
-  const command = config.execution?.reducedValidationCommand ?? config.evaluator.command;
   if (config.execution?.evaluatorPreflight === false) return { ok: true, reason: "evaluator pre-flight disabled by execution.evaluatorPreflight", cached: true };
   const metricName = config.metric.name;
+  const plan = planPreflightCommands(config);
   const fingerprint = createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 16);
-  const cacheStore = new ResearchStore(statePath);
-  try {
-    const completed = cacheStore.eventsByType("preflight.evaluator.completed").at(-1)?.payload as { fingerprint?: string; at?: string } | undefined;
-    const failed = cacheStore.eventsByType("preflight.evaluator.failed").at(-1)?.payload as { at?: string } | undefined;
-    if (!options.force && completed?.fingerprint === fingerprint && !(failed?.at && completed.at && failed.at > completed.at)) return { ok: true, reason: "evaluator pre-flight already passed for this competition.json", cached: true };
-  } finally { cacheStore.close(); }
+  const commandKey = (entry: PreflightCommand) => createHash("sha256").update(JSON.stringify([entry.name, entry.command])).digest("hex").slice(0, 16);
+  const cached = new Map<string, PreflightCommandResult>();
+  if (!options.force) {
+    const cacheStore = new ResearchStore(statePath);
+    try {
+      const events = [...cacheStore.eventsByType("preflight.command.completed"), ...cacheStore.eventsByType("preflight.command.failed")]
+        .sort((left, right) => String((left.payload as { at?: string }).at ?? "").localeCompare(String((right.payload as { at?: string }).at ?? "")));
+      const latest = new Map<string, { ok: boolean; metric?: number; seconds?: number }>();
+      for (const event of events) {
+        const payload = event.payload as { fingerprint?: string; key?: string; ok?: boolean; metric?: number; seconds?: number };
+        if (payload.fingerprint === fingerprint && payload.key) latest.set(payload.key, { ok: payload.ok === true, metric: payload.metric, seconds: payload.seconds });
+      }
+      for (const entry of plan) {
+        const hit = latest.get(commandKey(entry));
+        if (hit?.ok) cached.set(entry.name, { name: entry.name, command: entry.command, ok: true, cached: true, seconds: hit.seconds ?? 0, ...(hit.metric !== undefined ? { metric: hit.metric } : {}) });
+      }
+    } finally { cacheStore.close(); }
+    if (plan.length && cached.size === plan.length) return { ok: true, reason: "evaluator pre-flight already passed for this competition.json", cached: true, results: [...cached.values()] };
+  }
   const id = `preflight_${Date.now()}`;
+  const results: PreflightCommandResult[] = [];
+  const policy = resolveLaunchPolicy(config.launch);
   let worktree: string | undefined;
-  let outcome: { exitCode: number | null; stdout: string; stderr: string; durationMs?: number };
-  let metric: number | undefined;
   try {
     worktree = await ensureWorktree(root, root, id);
     await seedFromParent(worktree, id, "");
     stageDeclaredExperimentData(worktree, config.execution?.dataPaths ?? [], adapter.workspacePath(root), config.execution?.supportFiles ?? []);
     const cwd = join(worktree, relative(root, adapter.workspacePath(root)));
-    const environment = safeWorkerEnvironment({ ...(config.execution?.environment ?? {}) });
-    outcome = await runProcess(command, cwd, config.evaluatorTimeoutMinutes * 60_000, undefined, undefined, environment).catch((error) => processFailureResult(command, cwd, error));
-    metric = outcome.exitCode === 0 ? parseMetricOutput(outcome.stdout, metricName).metrics[metricName] : undefined;
+    const manifest = createExperimentManifest({
+      id, hypothesisId: "preflight", gitCommit: "preflight", datasetVersion: config.datasetRevision,
+      timeoutMinutes: config.evaluatorTimeoutMinutes, environment: rememberedEnvironment(stateDirectory),
+    }, config);
+    const executor = executorFor("local", root);
+    for (const entry of plan) {
+      const hit = cached.get(entry.name);
+      if (hit) { results.push(hit); continue; }
+      const command = [...entry.command];
+      let run: { exitCode: number | null; stdout: string; stderr: string; seconds: number; metric?: number; failureClass?: string; command?: string[] };
+      try {
+        if (entry.name === "holdout") {
+          const outcome = await holdoutRun(cwd, command, prepareExperimentEnvironment(manifest, cwd), metricName, config.evaluatorTimeoutMinutes);
+          run = { exitCode: outcome.result.exitCode === 0 && outcome.metric === undefined ? 65 : outcome.result.exitCode, stdout: outcome.result.stdout, stderr: outcome.metric === undefined && outcome.result.exitCode === 0 ? `${outcome.result.stderr}\nMissing finite declared metric: ${metricName}` : outcome.result.stderr, seconds: (outcome.result.durationMs ?? 0) / 1000, metric: outcome.metric };
+        } else {
+          const result = await runReducedValidation(executor, manifest, cwd, command, metricName);
+          const metric = result.metrics[metricName];
+          run = { exitCode: result.exitCode, stdout: result.stdout ?? "", stderr: result.stderr ?? "", seconds: result.durationSeconds ?? 0, metric: result.status === "completed" && typeof metric === "number" && Number.isFinite(metric) ? metric : undefined, failureClass: result.failureClass, command: result.command };
+        }
+      } catch (error) {
+        run = { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error), seconds: 0 };
+      }
+      if (typeof run.metric === "number") { results.push({ name: entry.name, command: entry.command, ok: true, seconds: run.seconds, metric: run.metric }); continue; }
+      const evidence = captureFailureEvidence({ stage: `preflight:${entry.name}`, command: run.command ?? command, exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, durationSeconds: run.seconds, failureClass: run.failureClass, policy });
+      results.push({ name: entry.name, command: entry.command, ok: false, seconds: run.seconds, evidence: { exitCode: evidence.exitCode, kind: evidence.kind, reason: evidence.reason, outputTail: evidence.outputTail } });
+    }
   } catch (error) {
-    outcome = { exitCode: 127, stdout: "", stderr: `could not prepare the pre-flight worktree: ${error instanceof Error ? error.message : String(error)}` };
+    const message = `could not prepare the pre-flight worktree: ${error instanceof Error ? error.message : String(error)}`;
+    for (const entry of plan.slice(results.length)) results.push({ name: entry.name, command: entry.command, ok: false, seconds: 0, evidence: { exitCode: 127, kind: "infra", reason: message, outputTail: message } });
   } finally {
     if (worktree) {
       await runProcess(["git", "worktree", "remove", "--force", worktree], root, 60_000).catch(() => undefined);
@@ -8563,20 +8608,33 @@ async function runEvaluatorPreflight(adapter: ReturnType<typeof activeCompetitio
   }
   const store = new ResearchStore(statePath);
   try {
-    if (typeof metric === "number" && Number.isFinite(metric)) {
-      store.appendEvent("preflight.evaluator.completed", { fingerprint, at: new Date().toISOString(), command, metric });
-      return { ok: true, reason: `evaluator pre-flight passed (${metricName} ${metric})` };
+    const at = new Date().toISOString();
+    for (const entry of plan) {
+      const result = results.find((candidate) => candidate.name === entry.name);
+      if (!result || result.cached) continue;
+      store.appendEvent(result.ok ? "preflight.command.completed" : "preflight.command.failed", { fingerprint, at, key: commandKey(entry), name: entry.name, ok: result.ok, seconds: result.seconds, ...(result.metric !== undefined ? { metric: result.metric } : {}), ...(result.evidence ? { evidence: result.evidence } : {}) });
     }
-    const evidence = captureFailureEvidence({ stage: "preflight", command, exitCode: outcome.exitCode, stdout: outcome.stdout, stderr: outcome.stderr, durationSeconds: outcome.durationMs !== undefined ? outcome.durationMs / 1000 : undefined, policy: resolveLaunchPolicy(config.launch) });
-    store.appendEvent("preflight.evaluator.failed", { fingerprint, at: new Date().toISOString(), evidence });
+    const report = formatPreflightReport(results, metricName);
+    const failures = results.filter((entry) => !entry.ok);
+    if (!failures.length) {
+      store.appendEvent("preflight.evaluator.completed", { fingerprint, at, commands: results.map((entry) => ({ name: entry.name, seconds: entry.seconds, metric: entry.metric ?? null })) });
+      return { ok: true, reason: `evaluator pre-flight passed (${results.length} command${results.length === 1 ? "" : "s"})\n${report}`, results };
+    }
+    const first = failures[0]!;
+    const evidence = captureFailureEvidence({ stage: `preflight:${first.name}`, command: first.command, exitCode: first.evidence?.exitCode ?? null, stderr: first.evidence?.outputTail, policy });
+    store.appendEvent("preflight.evaluator.failed", { fingerprint, at, evidence, failures: failures.map((entry) => ({ name: entry.name, command: entry.command, evidence: entry.evidence })) });
     const reason = [
-      `Evaluator pre-flight failed: the evaluator could not produce a parsable ${metricName} in a fresh worktree, so no experiment can be scored.`,
-      `command: ${command.join(" ")}`,
-      `exit code: ${evidence.exitCode ?? "n/a"} (${evidence.kind === "infra" ? "infrastructure" : "no metric"}: ${evidence.reason})`,
-      `last output:\n${evidence.outputTail || "(no output)"}`,
-      "Fix: add the git-ignored paths the evaluator needs (for example .venv, runs, data) to execution.worktreeLinks (symlinked into each worktree) or execution.dataPaths (copied), then rerun `evidra launch evaluator-preflight`.",
+      `Evaluator pre-flight failed: ${failures.length} of ${results.length} declared command${results.length === 1 ? "" : "s"} could not produce a parsable ${metricName} in a fresh worktree, so cycles that run them would be wasted.`,
+      report,
+      ...failures.map((entry) => [
+        `--- ${entry.name} FAILED`,
+        `command: ${entry.command.join(" ")}`,
+        `exit code: ${entry.evidence?.exitCode ?? "n/a"} (${entry.evidence?.kind === "infra" ? "infrastructure" : "no metric"}: ${entry.evidence?.reason})`,
+        `last output:\n${entry.evidence?.outputTail || "(no output)"}`,
+      ].join("\n")),
+      "Fix: add the git-ignored paths the commands need (for example .venv, runs, data) to execution.worktreeLinks (symlinked into each worktree) or execution.dataPaths (copied), make every smoke/holdout command print a `" + metricName + "` line, then rerun `evidra launch evaluator-preflight`.",
     ].join("\n");
-    return { ok: false, reason, evidence };
+    return { ok: false, reason, evidence, results };
   } finally { store.close(); }
 }
 
@@ -8638,7 +8696,7 @@ launch.command("preflight").description("Run the configured no-op preflight thro
   if (result.output.trim()) console.log(result.output.trim());
   if (!result.ok) process.exitCode = 1;
 });
-launch.command("evaluator-preflight").description("Run the reduced validation command (else the evaluator) in a throwaway worktree from the champion and require a parsable metric").action(async () => {
+launch.command("evaluator-preflight").description("Run every declared command (smoke, reduced validation, evaluator if no reduced command or execution.preflightFull, holdout) in a throwaway worktree from the champion and require a parsable metric from each").action(async () => {
   const result = await runEvaluatorPreflight(activeCompetition(), { force: true });
   console.log(`${result.ok ? "OK" : "FAILED"}: ${result.reason}`);
   if (!result.ok) process.exitCode = 1;
