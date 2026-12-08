@@ -58,6 +58,15 @@ Useful flags: `--skip-baseline` (reuse recorded baseline), `--model` (default gp
 - Standalone, no LLM: `evidra scout run variants.json --width 2 --parallel 2 [--promote-top 1] [--screen-only]`
   with `variants.json` = `[{"title":"p2","family":"alpha","env":{"PARAM":"2"}}, ...]` (env-var variants of the
   committed code). Then `evidra scout ledger | classes | classify <text> | judge [experiments...]`.
+- Prior work: if the project already has experiment notes, list them in the manifest
+  (`"priorResults":["autoresearch/STATUS.md","notes/*.md",{"path":"log.md","parser":"table"}]`) and run
+  `evidra history import` (or pass files: `evidra history import a.md b.md [--llm] [--dry-run]`). Each
+  attempt becomes a `prior` record (idea, technique class, outcome, metric before/after, transfer note, file:line),
+  stored apart from this campaign's runs. The director gets them as `priorResults`; with scout on, a class with 3+
+  prior negatives and no transferred gain starts on cooldown (a hypothesis overrides it by writing
+  `differs from prior: <mechanism>` in its mechanism), and a class with a transferred positive is tried first.
+  Check the extraction with `--dry-run`, then read it with `evidra history ledger [--json] [--class id]`.
+  Re-importing a changed file supersedes its earlier records. Import before the first campaign cycle.
 - Results: `evidra improvements [--verify]` (hash-chained ratchet ledger, also `.sota/IMPROVEMENTS.md`).
 
 ## Resume / control

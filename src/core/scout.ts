@@ -34,7 +34,7 @@ export const TECHNIQUE_CLASSES: readonly TechniqueClass[] = [
   { id: "latent_variable", label: "latent-variable / low-rank models", keywords: ["latent class", "latent", "mixture model", "irt", "item response", "factor analysis", "low-rank", "low rank", "matrix factorization", "pca", "topic model", "em algorithm"], examples: ["latent-class mixture", "IRT / factor model"] },
   { id: "hierarchical_bayes", label: "hierarchical Bayes / shrinkage", keywords: ["hierarchical", "shrinkage", "partial pooling", "empirical bayes", "multilevel", "dirichlet", "random effects", "varying-coefficient", "bayesian", "bayes", "context tree"], examples: ["partial pooling by segment", "empirical-Bayes priors"] },
   { id: "ensemble_stacking", label: "ensembling / stacking / pooling", keywords: ["stacking", "stacker", "blend", "ensemble", "pooling", "pool", "bagging", "averaging", "product of experts", "super learner"], examples: ["cross-fitted stacker", "log-linear pooling"] },
-  { id: "routing_gating", label: "routing / gating / per-segment selection", keywords: ["routing", "router", "gate", "gated", "gating", "mixture of experts", "moe", "per-segment", "per segment", "switch", "selector"], examples: ["learned router between models by segment", "per-segment model selection"] },
+  { id: "routing_gating", label: "routing / gating / per-segment selection", keywords: ["routing", "router", "gate", "gated", "gating", "mixture of experts", "moe", "per-segment", "per segment", "switch", "selector", "specialist", "subgroup"], examples: ["learned router between models by segment", "per-segment model selection"] },
   { id: "calibration_scoring", label: "calibration / proper-scoring post-processing", keywords: ["calibration", "calibrate", "temperature", "platt", "isotonic", "proper scoring", "recalibrat", "dirichlet calibration", "conformal"], examples: ["cross-fitted temperature per segment", "isotonic / beta calibration"] },
   { id: "symbolic_rules", label: "symbolic / rule-based / program synthesis", keywords: ["rule", "symbolic", "decision list", "program synthesis", "mdl", "conjunction", "logic", "grammar"], examples: ["MDL rule lists", "symbolic regression"] },
   { id: "data_centric", label: "data-centric: augmentation, reweighting, cleaning, self-training", keywords: ["augment", "reweight", "resampl", "denois", "clean", "pseudo-label", "pseudo label", "self-training", "distill", "synthetic data", "imputation", "impute", "curriculum", "hard example", "label noise"], examples: ["importance reweighting toward the test distribution", "pseudo-labelling unlabeled rows"] },
@@ -157,6 +157,22 @@ export interface ScoutCandidate {
   proposedChange?: string;
 }
 
+/** Per-class verdict from the project's imported prior results (see prior-results.ts). */
+export interface PriorClassVerdict {
+  techniqueClass: string;
+  cooldown: boolean;
+  prioritised: boolean;
+  negative: number;
+}
+
+/**
+ * A candidate may start a prior-cooled class only by naming what differs from
+ * the earlier attempts: "differs from prior: <at least 20 characters>".
+ */
+export function citesDifferingMechanism(candidate: { mechanism?: string; proposedChange?: string }): boolean {
+  return /differs? from (?:the )?prior(?: results| attempts)?\s*[:\-]\s*[^\n]{20,}/i.test(`${candidate.mechanism ?? ""}\n${candidate.proposedChange ?? ""}`);
+}
+
 export interface ScoutRoundPlan {
   selected: Array<{ id: string; techniqueClass: string }>;
   rejected: Array<{ id: string; techniqueClass: string; reason: string }>;
@@ -168,12 +184,13 @@ export interface ScoutRoundPlan {
  * on cooldown and capping knob classes. Untried classes are preferred; the
  * director's order breaks ties. Pure: the caller records the plan.
  */
-export function planScoutRound(candidates: readonly ScoutCandidate[], ledger: readonly ScoutLedgerEntry[], policy: ScoutPolicy): ScoutRoundPlan {
+export function planScoutRound(candidates: readonly ScoutCandidate[], ledger: readonly ScoutLedgerEntry[], policy: ScoutPolicy, prior: readonly PriorClassVerdict[] = []): ScoutRoundPlan {
+  const priorByClass = new Map(prior.map((verdict) => [verdict.techniqueClass, verdict]));
   const summaries = new Map(summarizeScoutLedger(ledger, policy).map((summary) => [summary.techniqueClass, summary]));
   const classes: Record<string, string> = {};
   for (const candidate of candidates) classes[candidate.id] = classifyTechnique({ family: candidate.family, title: candidate.title, mechanism: candidate.mechanism, proposedChange: candidate.proposedChange });
   const ranked = candidates.map((candidate, index) => ({ candidate, index, techniqueClass: classes[candidate.id], tried: summaries.has(classes[candidate.id]) }))
-    .sort((left, right) => Number(left.tried) - Number(right.tried) || left.index - right.index);
+    .sort((left, right) => Number(priorByClass.get(right.techniqueClass)?.prioritised === true) - Number(priorByClass.get(left.techniqueClass)?.prioritised === true) || Number(left.tried) - Number(right.tried) || left.index - right.index);
   const selected: ScoutRoundPlan["selected"] = [];
   const rejected: ScoutRoundPlan["rejected"] = [];
   const used = new Set<string>();
@@ -181,7 +198,11 @@ export function planScoutRound(candidates: readonly ScoutCandidate[], ledger: re
   for (const { candidate, techniqueClass } of ranked) {
     const knob = CLASS_BY_ID.get(techniqueClass)?.knob === true;
     const summary = summaries.get(techniqueClass);
+    const priorVerdict = priorByClass.get(techniqueClass);
+    // Prior-results cooldown holds until this campaign has itself had a gain in the class, or the candidate names a differing mechanism.
+    const priorCooled = priorVerdict?.cooldown === true && !(summary && (summary.accepted > 0 || (summary.bestImprovement ?? 0) > 0)) && !citesDifferingMechanism(candidate);
     if (selected.length >= policy.width) rejected.push({ id: candidate.id, techniqueClass, reason: "scout round is full" });
+    else if (priorCooled) rejected.push({ id: candidate.id, techniqueClass, reason: `${techniqueLabel(techniqueClass)} has ${priorVerdict?.negative} prior negative results in the project's history and no transferred gain; cite "differs from prior: <mechanism>" to override` });
     else if (used.has(techniqueClass)) rejected.push({ id: candidate.id, techniqueClass, reason: `another candidate already covers ${techniqueLabel(techniqueClass)} this round` });
     else if (summary?.coolingDown) rejected.push({ id: candidate.id, techniqueClass, reason: `${techniqueLabel(techniqueClass)} was screened without a gain; on cooldown until ${policy.cooldown} other classes are tried (${summary.othersSinceLast} so far)` });
     else if (knob && knobs >= policy.maxKnobsPerRound) rejected.push({ id: candidate.id, techniqueClass, reason: "knob-level change; the round's knob slot is used" });

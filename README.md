@@ -51,6 +51,13 @@ locked evaluator, keep it if it beats the best result so far, and otherwise disc
   reduced evaluator, and fully evaluates only screens that beat the champion. `evidra scout run variants.json`
   runs one such round without an LLM (for example, env-switch variants of a submission). See also
   `evidra scout ledger|classes|classify|judge`.
+- **A project's prior results are evidence, not folklore.** List earlier notes under `priorResults` in
+  `competition.json` and run `evidra history import` to extract structured prior attempts (technique class,
+  outcome, metric before/after, did-it-transfer, source file and lines). They are stored as `prior` records,
+  separate from the campaign's own runs, shown to the director, and fed into scout: a class with several
+  prior negatives starts on cooldown unless the hypothesis cites a `differs from prior:` mechanism, and a class
+  whose gain transferred is tried first. Extraction is deterministic (tables, negative/neutral markers, signed
+  deltas); `--llm` adds an optional Claude pass. `evidra history ledger` shows the result.
 - **Per-unit scores make the ratchet paired and the analysis local.** If the evaluator writes a per-unit score
   file (`evaluator.unitScores`: id, score, segment columns), a run is kept only when the aggregate improves *and*
   the paired bootstrap CI over units (optionally clustered, e.g. by respondent) clears `ratchet.minLowerBound`.

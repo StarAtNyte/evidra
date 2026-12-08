@@ -83,7 +83,7 @@ import { formatResearchDecision, runResearchDirector } from "./agents/research-d
 import { boundedPeerBoard, laneToolObservationContext, runResearchLanes } from "./agents/research-lanes.js";
 import { runResearchCritic, runResearchSemanticAuditor, type ResearchSemanticAudit } from "./agents/research-lanes.js";
 import { createPaintingJob, runPaintingJob } from "./agents/painting.js";
-import { claudeLoginStatus, DEFAULT_CLAUDE_MODEL, effectiveClaudeModel, resolveClaudeBinary } from "./agents/claude-exec.js";
+import { claudeLoginStatus, DEFAULT_CLAUDE_MODEL, effectiveClaudeModel, resolveClaudeBinary, runClaudeHeadless } from "./agents/claude-exec.js";
 import { checkProvider, isAgentProvider, codexLoginStatus, isToolCapableProvider, codexResearchModelPool, CodexExecAgent, DEFAULT_CODEX_MODEL, isProviderFallbackEligible, isProviderUsageLimit, isRetryableAgentError, listCodexModels, listLocalModels, providerRetryAfterMs, resolveCodexBinary, resolveCodexModel, resolveLocalFallbackModel, resolveStartupProvider, runWithLocalFallback } from "./agents/codex-exec.js";
 import { startInteractive } from "./session/interactive.js";
 import { render } from "ink";
@@ -143,6 +143,7 @@ import { failureSignature, candidateDependencies, checkResources, classifyLaunch
 import { escalateCompliance, reviewCompliance, ComplianceConfigSchema, type ComplianceConfig } from "./core/compliance.js";
 import { loadCardFile, rankTheoryCards, cardStatus, analysisNumbersFromBrief, ideationBrief, isWild, planIdeationRound, readTheoryLedger, recordTheoryVerdict, completeTheoryWriteup, validateTheoryCard, type AnalysisNumbers, type AnyCard } from "./core/theory-cards.js";
 import { appendImprovement, effectiveImprovements, ledgerPaths, readImprovementLedger, renderImprovementLedger, verifyImprovementLedger } from "./core/improvement-ledger.js";
+import { DEFAULT_PRIOR_POLICY, fileSha256, parseLlmPriorRecords, parsePriorMarkdown, priorBrief, priorExtractionPrompt, priorRecordsFromEvents, resolvePriorSources, summarizePrior, type PriorImportBatch, type PriorRecord } from "./core/prior-results.js";
 import { classifyTechnique, planScoutRound, promoteScoutScreens, resolveScoutPolicy, scoutBrief, scoutLedgerFromEvents, summarizeScoutLedger, techniqueLabel, TECHNIQUE_CLASSES, type ScoutPolicy } from "./core/scout.js";
 import { analyzeUnitLoss, renderLossAnalysis } from "./core/loss-analysis.js";
 import { unitScoresFromPredictionRows } from "./core/error-analysis.js";
@@ -576,6 +577,11 @@ function campaignScoutLedger(store: ResearchStore, metric: { name: string; direc
     .filter((entry) => !covered.has(entry.experimentId) && (entry.status === "completed" || entry.status === "failed" || entry.status === "rejected" || entry.status === "screened"))
     .map((entry) => ({ experimentId: entry.experimentId, techniqueClass: classifyTechnique({ family: entry.family, title: entry.idea }), family: entry.family, title: entry.idea, stage: "full" as const, improvement: null, valid: entry.status === "completed", accepted: entry.kept }));
   return [...attempts, ...scoutEntries];
+}
+
+/** The project's imported prior results (kept apart from this campaign's own runs). */
+function priorResultRecords(store: ResearchStore): PriorRecord[] {
+  return priorRecordsFromEvents(store.eventsByType("research.prior.import"), store.eventsByType("research.prior.recorded"));
 }
 
 /** The champion, the per-family archive, recent attempts, and whether this cycle must explore. */
@@ -3258,6 +3264,69 @@ scout.command("judge")
     }
   });
 program.addCommand(scout);
+
+const history = new Command("history").description("Prior results: the project's earlier experiments as negative/positive evidence (kept apart from this campaign's runs)");
+history.command("import")
+  .argument("[files...]", "markdown notes or globs; default: the manifest's priorResults sources")
+  .option("--llm", "also ask the Claude provider to extract records (falls back to the deterministic parser on failure)")
+  .option("--model <model>", "model for --llm")
+  .option("--dry-run", "parse and print, store nothing")
+  .option("--json", "emit JSON")
+  .description("Extract prior-attempt records (idea, technique class, outcome, metrics, transfer, source file:lines) and store them as prior evidence")
+  .action(async (files: string[], options: { llm?: boolean; model?: string; dryRun?: boolean; json?: boolean }) => {
+    let direction: "maximize" | "minimize" = "maximize";
+    let configured: Array<string | { path: string; parser?: "auto" | "table" | "bullets" | "llm" }> = [];
+    try { const adapter = activeCompetition(); direction = adapter.config.metric.direction; configured = adapter.config.priorResults ?? []; } catch { /* no manifest: defaults */ }
+    const sources = resolvePriorSources(files.length ? files : configured, process.cwd() === root || files.length === 0 ? root : process.cwd());
+    if (!sources.length) throw new Error("No prior-result files found: pass files or set priorResults in competition.json.");
+    const store = options.dryRun ? undefined : new ResearchStore(statePath);
+    const report: Array<{ file: string; parser: string; records: number }> = [];
+    try {
+      for (const source of sources) {
+        const content = readFileSync(source.path, "utf8");
+        let records = parsePriorMarkdown(content, { file: source.label, direction, hint: source.parser });
+        let parser: "heuristic" | "llm" = "heuristic";
+        if (options.llm || source.parser === "llm") {
+          try {
+            const result = await runClaudeHeadless(priorExtractionPrompt(content, source.label), { provider: "claude", model: effectiveClaudeModel(options.model), cwd: root, sandbox: "read-only", timeoutMs: 10 * 60_000 });
+            const extracted = parseLlmPriorRecords(typeof result.output === "string" ? result.output : JSON.stringify(result.output), source.label);
+            if (extracted.length) { records = extracted; parser = "llm"; }
+            else console.error(`prior import: LLM returned no records for ${source.label}; using the deterministic parser.`);
+          } catch (error) {
+            console.error(`prior import: LLM extraction failed for ${source.label} (${error instanceof Error ? error.message : String(error)}); using the deterministic parser.`);
+          }
+        }
+        report.push({ file: source.label, parser, records: records.length });
+        if (store) {
+          const importId = randomUUID();
+          const batch: PriorImportBatch = { importId, file: source.label, sha256: fileSha256(source.path), parser, count: records.length, importedAt: new Date().toISOString() };
+          store.appendEvent("research.prior.import", batch);
+          for (const record of records) store.appendEvent("research.prior.recorded", { ...record, importId });
+        }
+        if (options.json || options.dryRun) for (const record of records) if (options.dryRun) console.log(options.json ? JSON.stringify(record) : `${record.outcome.padEnd(8)} ${record.techniqueClass} :: ${record.idea}  [${record.source.file}:${record.source.startLine}]`);
+      }
+    } finally {
+      store?.close();
+    }
+    console.log(options.json ? JSON.stringify({ imported: report }, null, 2) : report.map((entry) => `${entry.file}: ${entry.records} prior records (${entry.parser})`).join("\n"));
+  });
+history.command("ledger")
+  .option("--json", "emit JSON")
+  .option("--class <id>", "only this technique class")
+  .description("Show imported prior results by technique class, with cooldown/priority verdicts and provenance")
+  .action((options: { json?: boolean; class?: string }) => {
+    const store = new ResearchStore(statePath);
+    try {
+      const records = priorResultRecords(store).filter((record) => !options.class || record.techniqueClass === options.class);
+      const summaries = summarizePrior(records, DEFAULT_PRIOR_POLICY);
+      if (options.json) { console.log(JSON.stringify({ policy: DEFAULT_PRIOR_POLICY, classes: summaries, records }, null, 2)); return; }
+      if (!records.length) { console.log("No prior results imported. Run: evidra history import <file...>"); return; }
+      console.log(["| class | positive | negative | neutral | transferred | verdict |", "|---|---|---|---|---|---|", ...summaries.map((summary) => `| ${summary.label} | ${summary.positive} | ${summary.negative} | ${summary.neutral} | ${summary.transferred} | ${summary.cooldown ? "starts on cooldown" : summary.prioritised ? "prioritised" : "-"} |`), "", ...records.map((record) => `- [${record.outcome}] ${record.techniqueClass}: ${record.idea}${record.delta !== undefined ? ` (delta ${record.delta})` : ""}${record.transferred === false ? " (did not transfer)" : record.transferred ? " (transferred)" : ""} - ${record.source.file}:${record.source.startLine}${record.source.endLine > record.source.startLine ? `-${record.source.endLine}` : ""}`)].join("\n"));
+    } finally {
+      store.close();
+    }
+  });
+program.addCommand(history);
 
 const theory = new Command("theory").description("Theory cards: check a card's math, rank cards, show the theory ledger");
 theory.command("check")
@@ -6806,6 +6875,7 @@ research
           // the brief names untried technique classes, the analysis says where the loss is.
           const directorScoutPolicy = campaignScoutPolicy(verifiedStateStore, adapter.config, options.scout);
           const scoutContext = directorScoutPolicy.enabled ? scoutBrief(campaignScoutLedger(verifiedStateStore, adapter.config.metric), directorScoutPolicy) : null;
+          const priorContext = priorBrief(priorResultRecords(verifiedStateStore));
           const lossAnalysis = campaignLossAnalysis(verifiedStateStore, adapter.config, experimentHistory.champion?.experimentId);
           if (lossAnalysis && "brief" in lossAnalysis) ideationAnalysis.set(stateDirectory, analysisNumbersFromBrief(lossAnalysis.brief));
           const ideationContext = campaignIdeationContext(stateDirectory, verifiedStateStore, adapter.config);
@@ -6815,7 +6885,7 @@ research
             verifiedStateStore.appendEvent("research.loss_analysis.failed", { cycle, error: lossAnalysis.error });
           }
           verifiedStateStore.close();
-          decision = await runResearchDirector(agentObjective, { project: activeProject, competition: adapter.config, ...experimentHistory, ...(scoutContext ? { scout: scoutContext } : {}), ...(lossAnalysis && "brief" in lossAnalysis ? { lossAnalysis: lossAnalysis.brief } : {}), ...(ideationContext ? { ideation: ideationContext } : {}), constraints: { research_agents_no_file_edits: true, no_submission: true, controller_executes_isolated_experiments: autonomyPolicy(autonomy).canRunIsolatedExperiments }, recentEvents, researchSources, observation, authoritativeEvidence: researchMemory.authoritativeObservations, ultimateGoal: campaign.goal, phaseGoal: phaseGoal ?? null, verifiedState, allocation, evidenceConflicts, laneReports, laneToolResults: laneToolObservationContext(laneReports), crossPollination, agentRoleReviews, researchMemory, experienceReplay: replayContext, literatureFrontier, harnessBenchmarkEvidence, harnessEvolutionPlan, harnessAdaptationAgenda: harnessAdaptationAgenda ?? null, openCriticConstraint, adaptiveHarnessPolicy: adaptiveHarness, goalProgress, triggerContext: campaign.triggerContext ? { eventType: campaign.triggerContext.eventType, eventCreatedAt: campaign.triggerContext.eventCreatedAt, trust: "external_wakeup_signal" } : null }, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, modelPool: researchModelPool, reasoningEffort: options.thinking, timeoutMs: agentTimeoutMs, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, cwd: root, taskId: cycleTaskId, goalId: phaseGoal?.id ?? null, parentTaskId: cycleTaskId, executeTool: researchToolExecutor(adapter, autonomy), maxToolRounds: adaptiveHarness.maxToolRounds, maxToolAttempts: adaptiveHarness.maxToolAttempts, maxAgentAttempts: adaptiveHarness.maxToolAttempts, onToolCall: toolTrace.onToolCall, onToolResult: toolTrace.onToolResult, onActivity: toolTrace.onActivity, onAssistant: toolTrace.onAssistant, onUsage: recordAgentUsage, onToolBudgetExhausted: (details) => {
+          decision = await runResearchDirector(agentObjective, { project: activeProject, competition: adapter.config, ...experimentHistory, ...(scoutContext ? { scout: scoutContext } : {}), ...(priorContext ? { priorResults: priorContext } : {}), ...(lossAnalysis && "brief" in lossAnalysis ? { lossAnalysis: lossAnalysis.brief } : {}), ...(ideationContext ? { ideation: ideationContext } : {}), constraints: { research_agents_no_file_edits: true, no_submission: true, controller_executes_isolated_experiments: autonomyPolicy(autonomy).canRunIsolatedExperiments }, recentEvents, researchSources, observation, authoritativeEvidence: researchMemory.authoritativeObservations, ultimateGoal: campaign.goal, phaseGoal: phaseGoal ?? null, verifiedState, allocation, evidenceConflicts, laneReports, laneToolResults: laneToolObservationContext(laneReports), crossPollination, agentRoleReviews, researchMemory, experienceReplay: replayContext, literatureFrontier, harnessBenchmarkEvidence, harnessEvolutionPlan, harnessAdaptationAgenda: harnessAdaptationAgenda ?? null, openCriticConstraint, adaptiveHarnessPolicy: adaptiveHarness, goalProgress, triggerContext: campaign.triggerContext ? { eventType: campaign.triggerContext.eventType, eventCreatedAt: campaign.triggerContext.eventCreatedAt, trust: "external_wakeup_signal" } : null }, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, modelPool: researchModelPool, reasoningEffort: options.thinking, timeoutMs: agentTimeoutMs, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, cwd: root, taskId: cycleTaskId, goalId: phaseGoal?.id ?? null, parentTaskId: cycleTaskId, executeTool: researchToolExecutor(adapter, autonomy), maxToolRounds: adaptiveHarness.maxToolRounds, maxToolAttempts: adaptiveHarness.maxToolAttempts, maxAgentAttempts: adaptiveHarness.maxToolAttempts, onToolCall: toolTrace.onToolCall, onToolResult: toolTrace.onToolResult, onActivity: toolTrace.onActivity, onAssistant: toolTrace.onAssistant, onUsage: recordAgentUsage, onToolBudgetExhausted: (details) => {
             const exhaustedStore = new ResearchStore(statePath);
             exhaustedStore.appendEvent("research.director.tool_budget.exhausted", { cycle, goalId: phaseGoal?.id ?? null, ...details });
             exhaustedStore.close();
@@ -7119,7 +7189,7 @@ research
       // Scout mode: one candidate per technique class, cooled-down classes rejected, knobs capped.
       const cycleScoutPolicy = campaignScoutPolicy(decisionStore, adapter.config, options.scout);
       const scoutRound = cycleScoutPolicy.enabled
-        ? planScoutRound(decision.hypotheses.flatMap((hypothesis, index) => incompleteVerificationReasons[index] ? [] : [{ id: materialized.hypothesisIds[index] ?? `hypothesis-${index}`, title: hypothesis.title, family: hypothesis.formulationFamily, mechanism: hypothesis.mechanism, proposedChange: hypothesis.proposedChange }]), campaignScoutLedger(decisionStore, adapter.config.metric), cycleScoutPolicy)
+        ? planScoutRound(decision.hypotheses.flatMap((hypothesis, index) => incompleteVerificationReasons[index] ? [] : [{ id: materialized.hypothesisIds[index] ?? `hypothesis-${index}`, title: hypothesis.title, family: hypothesis.formulationFamily, mechanism: hypothesis.mechanism, proposedChange: hypothesis.proposedChange }]), campaignScoutLedger(decisionStore, adapter.config.metric), cycleScoutPolicy, summarizePrior(priorResultRecords(decisionStore)))
         : undefined;
       if (scoutRound) decisionStore.appendEvent("research.scout.planned", { cycle, policy: cycleScoutPolicy, selected: scoutRound.selected, rejected: scoutRound.rejected, fallback: scoutRound.selected.length === 0 });
       const scoutSelected = scoutRound && scoutRound.selected.length ? new Map(scoutRound.selected.map((entry) => [entry.id, entry.techniqueClass])) : undefined;

@@ -162,6 +162,8 @@ export const CompetitionConfigSchema = z.object({
     maxKnobsPerRound: z.number().int().min(0).max(5).default(1),
     referenceScreenMetric: z.number().finite().optional(),
   }).optional(),
+  /** The project's own earlier results (markdown notes, logs): files or globs, imported with `evidra history import`. */
+  priorResults: z.array(z.union([z.string(), z.object({ path: z.string().min(1), parser: z.enum(["auto", "table", "bullets", "llm"]).optional() })])).optional(),
   /** Hard rules every idea is reviewed against before it can be screened (see core/compliance.ts). */
   compliance: ComplianceConfigSchema.optional(),
   /** Theory-card ideation: every hypothesis carries its math; a reserved quota screens wild cards. */
