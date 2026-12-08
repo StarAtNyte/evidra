@@ -6,7 +6,7 @@ construct() returns the heights h (length N, nonnegative) of a step function f o
     C(h) = 2N * max(h conv h) / (sum h)^2        (lower is better)
 
 which is exactly max(f*f) / (integral f)^2, an upper bound on the constant C1.
-It may optimize internally but must finish within about 90 seconds on one CPU core.
+It may optimize internally but must finish within about 180 seconds on one CPU core.
 
 State carry-over: if heights.b64 (written by the parent program) exists, construct() may
 start from it; it writes its result there so its children can continue.

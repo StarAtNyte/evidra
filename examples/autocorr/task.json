@@ -12,10 +12,10 @@
   ],
   "evaluate": "python3 evaluate.py",
   "direction": "minimize",
-  "timeoutSec": 180,
+  "timeoutSec": 300,
   "references": {
+    "Matolcsi-Vinuesa 2010": 1.50992,
     "AlphaEvolve 2025": 1.5053,
-    "TTT-Discover 2026": 1.50286,
     "best known (late 2026)": 1.502665
   },
   "strategy": "evolve",
@@ -32,7 +32,12 @@
   },
   "search": {
     "islands": 2,
-    "migrateEvery": 6
+    "migrateEvery": 6,
+    "mix": {
+      "refine": 0.35,
+      "explore": 0.5,
+      "crossover": 0.15
+    }
   },
   "literature": {
     "queries": [
