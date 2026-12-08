@@ -71,6 +71,8 @@ export interface SearchConfig {
   /** For tasks with carry: share of explore attempts that start without the carried state, so the
    *  search can leave the incumbent's basin. Default 0.5. */
   freshExplore?: number;
+  /** Refine attempts reserved for each new fresh-basin lineage before it must compete. Default 3. */
+  freshRefines?: number;
   /** Run the research director every this many attempts (evolve only; 0 disables). Default 8. */
   directorEvery?: number;
 }
@@ -95,6 +97,10 @@ export interface Program {
   card?: string;
   /** Explore attempt that started without the parent's carried state. */
   fresh?: boolean;
+  /** Id of the fresh-basin program this lineage descends from, if any. */
+  freshRoot?: string;
+  /** Relative improvement over the previous champion, when this program became champion. */
+  gain?: number;
   /** Director hypothesis this attempt tested. */
   hypothesis?: string;
   /** Short description of what changed relative to the parent. */

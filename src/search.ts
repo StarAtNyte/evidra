@@ -42,7 +42,8 @@ export function plan(state: State, strategy: Strategy, config: SearchConfig, max
   const all = valid(state);
   if (mode === "crossover" && new Set(all.map((program) => program.family)).size < 2) mode = "refine";
 
-  const parent = mode === "explore" ? islandBest(pool, maximize) : sampleParent(pool, maximize, random);
+  const young = mode === "refine" ? youngFreshLineage(state, config.freshRefines ?? 3, maximize) : undefined;
+  const parent = young ?? (mode === "explore" ? islandBest(pool, maximize) : sampleParent(pool, maximize, random));
   let second: Program | undefined;
   if (mode === "crossover") {
     const others = all.filter((program) => program.family !== parent.family);
@@ -53,6 +54,19 @@ export function plan(state: State, strategy: Strategy, config: SearchConfig, max
     .filter(distinctFamilies())
     .slice(0, k);
   return { mode, island, parent, second, inspirations };
+}
+
+/** A new fresh-basin lineage cannot compete with an incumbent that has had many more
+ *  generations of compute, so its first `reserved` refines are guaranteed: returns the best
+ *  member of the newest lineage still owed refines, or undefined. */
+export function youngFreshLineage(state: State, reserved: number, maximize: boolean): Program | undefined {
+  const roots = state.programs.filter((p) => p.fresh && p.status === "ok" && p.score !== undefined).reverse();
+  for (const root of roots) {
+    const lineage = state.programs.filter((p) => p.freshRoot === root.id);
+    if (lineage.filter((p) => p.mode === "refine").length >= reserved) continue;
+    return sortByScore(lineage.filter((p) => p.status === "ok" && p.score !== undefined), maximize)[0] ?? root;
+  }
+  return undefined;
 }
 
 /** Weight ∝ exp(3·rank) / (1 + children): good programs are favored, over-mined ones less so. */

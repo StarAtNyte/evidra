@@ -58,3 +58,20 @@ test("director waits until its agenda is mostly tested", async () => {
   assert.equal(directorDue(state([h("open", []), h("open", []), h("refuted", ["p1"])]), 8), false);
   assert.equal(directorDue(state([h("open", []), h("refuted", ["p1"]), h("promising", ["p2"])]), 8), true);
 });
+
+test("micro-gain champions do not hide a stall", async () => {
+  const { stalled } = await import("../dist/router.js");
+  const programs = (gain) => [{ mode: "baseline" }, ...Array.from({ length: 8 }, (_, i) => ({ mode: "refine", champion: i === 7, gain }))];
+  assert.equal(stalled({ programs: programs(1e-9) }, 8), true);
+  assert.equal(stalled({ programs: programs(1e-3) }, 8), false);
+});
+
+test("a new fresh-basin lineage gets its reserved refines, then competes", async () => {
+  const { youngFreshLineage } = await import("../dist/search.js");
+  const root = { id: "p5", fresh: true, freshRoot: "p5", status: "ok", score: 1.56, mode: "explore" };
+  const kid = { id: "p6", freshRoot: "p5", status: "ok", score: 1.55, mode: "refine" };
+  const state = { programs: [{ id: "p0", status: "ok", score: 1.51, mode: "baseline" }, root, kid] };
+  assert.equal(youngFreshLineage(state, 3, false)?.id, "p6"); // best member of the young lineage
+  state.programs.push({ id: "p7", freshRoot: "p5", status: "ok", score: 1.54, mode: "refine" }, { id: "p8", freshRoot: "p5", status: "error", mode: "refine" });
+  assert.equal(youngFreshLineage(state, 3, false), undefined); // its 3 refines are used up
+});

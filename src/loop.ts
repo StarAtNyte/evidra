@@ -147,7 +147,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   const program: Program = {
     id: programId, iteration, parent: p.parent.id, second: p.second?.id, island: p.island, mode: p.mode,
     model: route.model, routed: route.reason,
-    family: outcome.family, idea: outcome.idea, card: card?.name, hypothesis: hypothesis?.id, fresh: fresh || undefined, delta: outcome.delta, lesson: outcome.lesson,
+    family: outcome.family, idea: outcome.idea, card: card?.name, hypothesis: hypothesis?.id, fresh: fresh || undefined, freshRoot: fresh ? programId : p.parent.freshRoot, delta: outcome.delta, lesson: outcome.lesson,
     status: "ok", verdict: "", champion: false, children: 0, costUsd: outcome.costUsd, agentMs: Date.now() - agentStart,
     createdAt: new Date().toISOString(),
   };
@@ -203,7 +203,9 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   }
   // Success: beat the parent; for explore, any valid novel program in a new family also counts,
   // since exploring is the job and immediate gains are rare.
-  const beatParent = program.score !== undefined && p.parent.score !== undefined && better(program.score, p.parent.score, maximize);
+  const minGain = agentConfig.routing?.minGain ?? 1e-6;
+  const beatParent = program.score !== undefined && p.parent.score !== undefined && better(program.score, p.parent.score, maximize)
+    && Math.abs(program.score - p.parent.score) >= minGain * Math.max(Math.abs(p.parent.score), 1e-12);
   const novelValid = p.mode === "explore" && program.status === "ok" && program.family !== p.parent.family;
   recordOutcome(state, role, route.model, beatParent || novelValid, outcome.costUsd);
   const every = config.migrateEvery ?? 10;
@@ -256,6 +258,7 @@ async function gate(ws: Workspace, state: State, program: Program, files: Record
   }
   const current = champion(state);
   program.champion = true;
+  if (current.score !== undefined) program.gain = Math.abs(program.score! - current.score) / Math.max(Math.abs(current.score), 1e-12);
   program.verdict = `new champion (was ${current.id} at ${fmt(current.score)})`;
   state.championId = program.id;
 }

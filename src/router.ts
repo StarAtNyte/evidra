@@ -20,6 +20,8 @@ export interface Routing {
   /** 0 ignores cost, 1 divides success rate by full relative cost. Default 0.5. */
   costWeight?: number;
   stallAfter?: number;
+  /** Relative gain below which a new champion does not count as progress (for stall detection). Default 1e-6. */
+  minGain?: number;
   /** Weight of other-role statistics as a prior. Default 0.3. */
   share?: number;
 }
@@ -52,7 +54,7 @@ export function pickModel(state: State, agent: AgentConfig, role: Role, iteratio
   if (pool.length === 0) pick = { reason: "agent default" };
   else if (pool.length === 1) pick = { model: pool[0], reason: "only model" };
   else {
-    const stall = role !== "repair" && role !== "independent" && stalled(state, routing.stallAfter ?? 8);
+    const stall = role !== "repair" && role !== "independent" && stalled(state, routing.stallAfter ?? 8, routing.minGain ?? 1e-6);
     const random = rng(iteration * 104729 + role.length * 7919);
     const costWeight = stall ? 0 : routing.costWeight ?? 0.5;
     const share = routing.share ?? 0.3;
@@ -84,10 +86,11 @@ export function recordOutcome(state: State, role: Role, model: string | undefine
   arm.costUsd += costUsd;
 }
 
-/** No champion in the last `n` attempts. */
-function stalled(state: State, n: number): boolean {
+/** No meaningful champion (relative gain >= minGain) in the last `n` attempts. Micro-gains
+ *  from polishing one solution do not count, so they cannot hide a stall. */
+export function stalled(state: State, n: number, minGain = 1e-6): boolean {
   const attempts = state.programs.filter((p) => p.mode !== "baseline");
-  return attempts.length >= n && !attempts.slice(-n).some((p) => p.champion);
+  return attempts.length >= n && !attempts.slice(-n).some((p) => p.champion && (p.gain ?? Infinity) >= minGain);
 }
 
 /** Beta(a, b) via two Gamma draws (Marsaglia–Tsang). */

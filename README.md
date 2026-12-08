@@ -101,8 +101,11 @@ result on circle packing. The evaluator still validates every output.
 Carry-over also has a cost: every attempt polishes the incumbent's basin. On the
 autocorrelation problem that left the search stuck at 1.5138. So by default half of the explore
 attempts (`search.freshExplore`, 0.5) start *without* the carried state and are asked for a
-different region. A valid fresh solution joins the archive, where refine attempts can continue
-its lineage.
+different region. A fresh solution can't compete straight away with an incumbent that has had
+30× more compute, so each new fresh lineage gets its first `search.freshRefines` (3) refine
+attempts reserved. Gains below `agent.routing.minGain` (relative, 1e-6) don't count as progress
+for stall detection or routing, so micro-polishing can't hide a stall and keep every attempt on
+the cheapest model.
 
 ## Resource limits
 
