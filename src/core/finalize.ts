@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { ResearchStore } from "./store.js";
 import type { ProcessResult } from "./types.js";
 
@@ -63,6 +63,20 @@ export interface FinalizeRecord extends FinalCandidate {
   finishedAt: string;
 }
 
+/**
+ * The finalize command runs inside the experiment's worktree, which does not contain untracked project files, so a relative
+ * script path (e.g. `bash evidra/finalize.sh`) must resolve from the PROJECT ROOT. Only the executable and its first
+ * script-like argument are rewritten, and only when the file exists under the root.
+ */
+export function resolveFinalizeCommand(command: readonly string[], root: string): string[] {
+  return command.map((token, index) => {
+    if (index > 2 || isAbsolute(token) || token.startsWith("-")) return token;
+    if (!(token.includes("/") || /\.(sh|bash|py|js|mjs|cjs|ts)$/.test(token))) return token;
+    const absolute = resolve(root, token);
+    return existsSync(absolute) ? absolute : token;
+  });
+}
+
 /** Run the manifest's finalize command inside the chosen experiment's worktree
  * and persist the outcome as campaign evidence. */
 export async function runCampaignFinalize(input: {
@@ -77,15 +91,16 @@ export async function runCampaignFinalize(input: {
   run: (command: string[], cwd: string, timeoutMs: number, environment: NodeJS.ProcessEnv) => Promise<ProcessResult>;
 }): Promise<FinalizeRecord> {
   const cwd = join(input.candidate.worktreePath, relative(input.root, input.workspaceRoot));
-  input.store.appendEvent("campaign.finalize.started", { ...input.candidate, command: input.command, cwd });
+  const command = resolveFinalizeCommand(input.command, input.root);
+  input.store.appendEvent("campaign.finalize.started", { ...input.candidate, command, cwd });
   const started = Date.now();
   let result: ProcessResult | undefined;
   let failure: string | undefined;
-  try { result = await input.run(input.command, cwd, input.timeoutMs, input.environment); }
+  try { result = await input.run(command, cwd, input.timeoutMs, input.environment); }
   catch (error) { failure = error instanceof Error ? error.message : String(error); }
   const record: FinalizeRecord = {
     ...input.candidate,
-    command: input.command,
+    command,
     cwd,
     exitCode: result?.exitCode ?? null,
     durationMs: Date.now() - started,

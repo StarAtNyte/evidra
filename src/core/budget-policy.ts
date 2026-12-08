@@ -22,6 +22,10 @@ export interface BudgetSettings {
   stagnationCycles: number;
   /** A kept improvement within this many recent cycles slides the wind-down later. Default 3. */
   improvementWindow: number;
+  /** Early finish needs at least this many EVALUATED experiments (a metric was recorded) in the campaign. Default 6. */
+  minEvaluatedExperiments: number;
+  /** Cycles to wait after the director-idle intervention before an idle campaign may finish early. Default 3. */
+  idleGraceCycles: number;
   /** How far (fraction of target) one slide moves the wind-down start. Default 0.10. */
   slideStepFraction: number;
   /** A waiting hypothesis with a prior score at or above this counts as a reason to keep going. Default 0.6. */
@@ -30,7 +34,7 @@ export interface BudgetSettings {
 
 export const DEFAULT_BUDGET_SETTINGS: BudgetSettings = {
   mode: "soft", windDownFraction: 0.85, ceilingFraction: 1.5, tokenCeilingFraction: 1.5,
-  stagnationCycles: 8, improvementWindow: 3, slideStepFraction: 0.1, highPriorScore: 0.6,
+  stagnationCycles: 8, minEvaluatedExperiments: 6, idleGraceCycles: 3, improvementWindow: 3, slideStepFraction: 0.1, highPriorScore: 0.6,
 };
 
 export function resolveBudgetSettings(partial: Partial<BudgetSettings> | undefined): BudgetSettings {
@@ -42,6 +46,8 @@ export function resolveBudgetSettings(partial: Partial<BudgetSettings> | undefin
     ceilingFraction: Math.max(1, merged.ceilingFraction),
     tokenCeilingFraction: Math.max(1, merged.tokenCeilingFraction),
     stagnationCycles: Math.max(2, Math.floor(merged.stagnationCycles)),
+    minEvaluatedExperiments: Math.max(1, Math.floor(merged.minEvaluatedExperiments)),
+    idleGraceCycles: Math.max(1, Math.floor(merged.idleGraceCycles)),
     improvementWindow: Math.max(1, Math.floor(merged.improvementWindow)),
     slideStepFraction: clamp(merged.slideStepFraction, 0.01, 1),
     highPriorScore: merged.highPriorScore,
@@ -58,6 +64,8 @@ export interface SoftBudgetState {
   /** Current wind-down start as a fraction of the target; grows when the controller slides it. */
   windDownFraction: number;
   windDownStartedAt?: string;
+  /** Set once by the compounding-bug migration: what was stored before the target was restored. */
+  migratedFrom?: { targetMinutes: number; ceilingMinutes: number };
   slides: Array<{ at: string; elapsedMinutes: number; toFraction: number; reasons: string[] }>;
 }
 
@@ -84,8 +92,59 @@ export function syncSoftBudget(state: SoftBudgetState, budgetMinutes: number, se
   return { ...state, ceilingMinutes: budgetMinutes, targetMinutes: Math.round(budgetMinutes / ceilingFraction) };
 }
 
+/**
+ * Idempotent derivation of the soft state for a (re)started controller. The user's target (softBudget.targetMinutes) and the
+ * derived ceiling (softBudget.ceilingMinutes === campaign.budgetMinutes) are separate persisted fields: a saved state is only
+ * ever re-synced, never re-derived from the ceiling, so any number of resumes/restarts/takeovers leaves it unchanged.
+ */
+export function reconcileSoftBudget(input: { saved?: SoftBudgetState; budgetMinutes: number; agentTokenBudget?: number; firstRecordedBudgetMinutes?: number }, settings: BudgetSettings): SoftBudgetState {
+  if (!input.saved) return initSoftBudget({ budgetMinutes: input.budgetMinutes, agentTokenBudget: input.agentTokenBudget }, settings);
+  const restored = restoreCompoundedTarget(input.saved, input.firstRecordedBudgetMinutes, settings);
+  // A migrated state is authoritative: campaign.budgetMinutes (the damaged ceiling) is rewritten from it by the caller.
+  return restored !== input.saved ? restored : syncSoftBudget(input.saved, input.budgetMinutes, settings);
+}
+
+/**
+ * Migration for campaigns damaged by the compounding bug (each resume re-derived ceiling = fraction * ceiling, so the "target"
+ * became 1.5x, 2.25x, ... of what the operator asked for). When the first recorded budget F is known and the stored target is
+ * F * ceilingFraction^k (k >= 1), restore the target to F and the ceiling to F * ceilingFraction. Operator extensions do not
+ * match that geometric chain, so they are left alone.
+ */
+export function restoreCompoundedTarget(state: SoftBudgetState, firstRecorded: number | undefined, settings: BudgetSettings): SoftBudgetState {
+  const fraction = settings.mode === "hard" ? 1 : settings.ceilingFraction;
+  if (!firstRecorded || firstRecorded <= 0 || fraction <= 1 || state.targetMinutes <= firstRecorded || Math.abs(state.ceilingMinutes - Math.round(state.targetMinutes * fraction)) > 1) return state;
+  let expected = firstRecorded;
+  for (let step = 0; step < 12 && expected < state.targetMinutes * 1.001; step += 1) {
+    expected = Math.round(expected * fraction);
+    if (Math.abs(expected - state.targetMinutes) <= 1) return { ...state, targetMinutes: firstRecorded, ceilingMinutes: Math.round(firstRecorded * fraction), migratedFrom: { targetMinutes: state.targetMinutes, ceilingMinutes: state.ceilingMinutes } };
+  }
+  return state;
+}
+
+/** Controller state that must survive a resume/restart/takeover; rebuilding a campaign record without it caused the compounding bug. */
+export function durableControllerFields<T extends { softBudget?: unknown; windDown?: unknown; idleIntervention?: unknown }>(saved: T): Pick<T, "softBudget" | "windDown" | "idleIntervention"> {
+  return { ...(saved.softBudget ? { softBudget: saved.softBudget } : {}), ...(saved.windDown ? { windDown: saved.windDown } : {}), ...(saved.idleIntervention ? { idleIntervention: saved.idleIntervention } : {}) } as Pick<T, "softBudget" | "windDown" | "idleIntervention">;
+}
+
+/** Operator `budget add N`: the target and the ceiling both move by exactly N minutes, so repeated extension never compounds. */
+export function extendSoftBudget(state: SoftBudgetState, additionalMinutes: number, _settings?: BudgetSettings): SoftBudgetState {
+  return { ...state, targetMinutes: state.targetMinutes + additionalMinutes, ceilingMinutes: state.ceilingMinutes + additionalMinutes };
+}
+
+/** The earliest campaign budget on record (events written before the soft budget existed carry the operator's own number). */
+export function firstRecordedBudgetMinutes(events: ReadonlyArray<{ payload: unknown }>, startedAt?: string): number | undefined {
+  for (const event of events) {
+    const payload = event.payload as { budgetMinutes?: unknown; startedAt?: unknown; softBudget?: { targetMinutes?: unknown } } | undefined;
+    if (!payload || typeof payload.budgetMinutes !== "number" || !(payload.budgetMinutes > 0)) continue;
+    if (startedAt && payload.startedAt !== undefined && payload.startedAt !== startedAt) continue;
+    const target = payload.softBudget?.targetMinutes;
+    return typeof target === "number" && target > 0 ? target : payload.budgetMinutes;
+  }
+  return undefined;
+}
+
 /** One row per controller cycle boundary: cumulative counters from the improvement ledger and training jobs. */
-export interface CycleSnapshot { cycle: number; at: string; keptTotal: number; resolvedTotal: number }
+export interface CycleSnapshot { cycle: number; at: string; keptTotal: number; resolvedTotal: number; /** Experiments with a recorded metric so far; absent on snapshots written by older versions. */ evaluatedTotal?: number }
 
 export interface JobEta { experimentId?: string; status?: string; etaMinutes: number | null }
 
@@ -100,9 +159,11 @@ export interface BudgetInput {
   /** Highest prior score among open hypotheses, when any is known. */
   topPriorScore?: number;
   windDownActive: boolean;
+  /** Set once the controller has already run the director-idle intervention (see idle-policy). */
+  idleIntervention?: { cycle: number; evaluatedTotal: number };
 }
 
-export type BudgetAction = "continue" | "wind-down" | "stop-at-ceiling" | "early-finish";
+export type BudgetAction = "continue" | "wind-down" | "stop-at-ceiling" | "early-finish" | "idle-intervene";
 
 export interface BudgetAssessment {
   action: BudgetAction;
@@ -110,6 +171,8 @@ export interface BudgetAssessment {
   /** When the wind-down start slides, its new fraction of the target. */
   slideToFraction?: number;
   stagnation?: { cycles: number; diagnosis: string };
+  /** The director produced no evaluated experiment across the stagnation window. */
+  idle?: { cycles: number; diagnosis: string; evaluatedTotal: number; intervened: boolean };
   usedFraction: number;
   timeFraction: number;
   tokenFraction?: number;
@@ -171,8 +234,29 @@ export function assessBudget(input: BudgetInput): BudgetAssessment {
     const stagnation = detectStagnation(input.history, settings.stagnationCycles);
     const credibleJob = input.jobs.some((job) => jobFits(job, elapsedMinutes, state.ceilingMinutes));
     if (stagnation.stagnant && !credibleJob) {
-      const diagnosis = `No kept result and no resolved evidence in the last ${stagnation.cycles} cycles (${Math.round(usedFraction * 100)}% of the target used). Remaining hypotheses are not producing evidence; finishing early rather than burning budget.`;
-      return { ...base, action: "early-finish", reasons: [diagnosis], stagnation: { cycles: stagnation.cycles, diagnosis }, projectedEndMinutes: elapsedMinutes, extendReasons: [] };
+      const latest = input.history[input.history.length - 1]!;
+      const before = input.history[input.history.length - 1 - stagnation.cycles]!;
+      const evaluatedTotal = latest.evaluatedTotal;
+      const idleWindow = evaluatedTotal !== undefined && before.evaluatedTotal !== undefined && evaluatedTotal - before.evaluatedTotal <= 0;
+      if (idleWindow) {
+        const idleDiagnosis = `Director idle: no experiment was evaluated in the last ${stagnation.cycles} cycles (${evaluatedTotal} evaluated in the whole campaign, ${Math.round(usedFraction * 100)}% of the target used). The cycles produced proposals or inspections but no runnable experiment, so there is no evidence to judge the search by.`;
+        const idle = { cycles: stagnation.cycles, diagnosis: idleDiagnosis, evaluatedTotal: evaluatedTotal!, intervened: Boolean(input.idleIntervention) };
+        const iv = input.idleIntervention;
+        if (!iv) return { ...base, action: "idle-intervene", reasons: [idleDiagnosis], idle, projectedEndMinutes: elapsedMinutes, extendReasons: [] };
+        const cyclesSince = input.history.filter((entry) => entry.cycle > iv.cycle).length;
+        if (cyclesSince >= settings.idleGraceCycles && evaluatedTotal! <= iv.evaluatedTotal) {
+          const diagnosis = `${idleDiagnosis} Idle persisted for ${cyclesSince} cycle(s) after the intervention at cycle ${iv.cycle} (cooldowns relaxed, the director re-asked with the idle reason); finishing early.`;
+          return { ...base, action: "early-finish", reasons: [diagnosis], stagnation: { cycles: stagnation.cycles, diagnosis }, idle: { ...idle, diagnosis }, projectedEndMinutes: elapsedMinutes, extendReasons: [] };
+        }
+        // Inside the grace period: keep going so the intervention has a chance to produce an experiment.
+        return { ...base, action: "continue", reasons: [`director idle; intervention at cycle ${iv.cycle}, ${cyclesSince}/${settings.idleGraceCycles} grace cycle(s) used`], idle, projectedEndMinutes: projected(elapsedMinutes), extendReasons: [] };
+      }
+      // Snapshots from before experiment counting existed carry no evaluated count; they keep the old cycle-based rule.
+      const enough = evaluatedTotal === undefined || evaluatedTotal >= settings.minEvaluatedExperiments;
+      if (enough) {
+        const diagnosis = `No kept result and no resolved evidence in the last ${stagnation.cycles} cycles${evaluatedTotal === undefined ? "" : ` (${evaluatedTotal} experiments evaluated)`} (${Math.round(usedFraction * 100)}% of the target used). Remaining hypotheses are not producing evidence; finishing early rather than burning budget.`;
+        return { ...base, action: "early-finish", reasons: [diagnosis], stagnation: { cycles: stagnation.cycles, diagnosis }, projectedEndMinutes: elapsedMinutes, extendReasons: [] };
+      }
     }
   }
   if (input.windDownActive) return { ...base, action: "wind-down", reasons: ["wind-down in progress"], projectedEndMinutes: projected(elapsedMinutes), extendReasons: [] };

@@ -2,7 +2,7 @@ import { ResearchStore } from "./store.js";
 import { extendCampaignBudget, resumeCampaign } from "./campaign.js";
 import { readHandoff, type Handoff } from "./handoff.js";
 import { resumeSuspendedTraining } from "./training.js";
-import { syncSoftBudget, resolveBudgetSettings, type SoftBudgetState } from "./budget-policy.js";
+import { extendSoftBudget, firstRecordedBudgetMinutes, reconcileSoftBudget, resolveBudgetSettings, type SoftBudgetState } from "./budget-policy.js";
 
 export interface ResumePlan {
   handoff: Handoff;
@@ -39,10 +39,17 @@ export function resumeFromHandoff(input: { stateDirectory: string; statePath: st
         campaignActions.push("reopened a campaign completed by wind-down");
       }
       if (input.extendMinutes && input.extendMinutes > 0 && campaign.status !== "completed") {
-        const extended = extendCampaignBudget(campaign as Parameters<typeof extendCampaignBudget>[0], input.extendMinutes) as typeof campaign;
-        campaign = extended;
-        if (campaign.softBudget) campaign = { ...campaign, softBudget: syncSoftBudget(campaign.softBudget, campaign.budgetMinutes!, resolveBudgetSettings(undefined)) };
-        campaignActions.push(`budget extended by ${input.extendMinutes} min (ceiling ${campaign.budgetMinutes})`);
+        const settings = resolveBudgetSettings(undefined);
+        if (campaign.softBudget) {
+          // Extend the target and re-derive the ceiling from it (never multiply the ceiling again).
+          const first = firstRecordedBudgetMinutes(store.eventsByType("research.campaign.updated").filter((event) => (event.payload as { startedAt?: unknown }).startedAt === campaign!.startedAt).sort((left, right) => left.createdAt.localeCompare(right.createdAt)), campaign.startedAt);
+          const soft = extendSoftBudget(reconcileSoftBudget({ saved: campaign.softBudget, budgetMinutes: campaign.budgetMinutes!, firstRecordedBudgetMinutes: first }, settings), input.extendMinutes, settings);
+          campaign = { ...campaign, softBudget: soft, budgetMinutes: soft.ceilingMinutes, budgetExhausted: false };
+          campaignActions.push(`budget extended by ${input.extendMinutes} min (target ${soft.targetMinutes}, ceiling ${campaign.budgetMinutes})`);
+        } else {
+          campaign = extendCampaignBudget(campaign as Parameters<typeof extendCampaignBudget>[0], input.extendMinutes) as typeof campaign;
+          campaignActions.push(`budget extended by ${input.extendMinutes} min (ceiling ${campaign.budgetMinutes})`);
+        }
       }
       if (campaign.status === "paused") { campaign = resumeCampaign(campaign as Parameters<typeof resumeCampaign>[0]) as typeof campaign; campaign.budgetExhausted = false; campaignActions.push("campaign resumed"); }
       if (!input.dryRun) {

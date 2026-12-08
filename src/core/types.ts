@@ -196,6 +196,8 @@ export const CompetitionConfigSchema = z.object({
     ceilingFraction: z.number().min(1).max(5).default(1.5),
     tokenCeilingFraction: z.number().min(1).max(5).default(1.5),
     stagnationCycles: z.number().int().min(2).default(8),
+    minEvaluatedExperiments: z.number().int().min(1).default(6),
+    idleGraceCycles: z.number().int().min(1).default(3),
     improvementWindow: z.number().int().min(1).default(3),
     slideStepFraction: z.number().min(0.01).max(1).default(0.1),
     highPriorScore: z.number().default(0.6),

@@ -181,6 +181,8 @@ export function citesDifferingMechanism(candidate: { mechanism?: string; propose
 }
 
 export interface ScoutRoundPlan {
+  /** Set when every candidate was blocked by a cooldown and the oldest cooldown was lifted so the round is not empty. */
+  liftedCooldown?: { id: string; techniqueClass: string; kind: "prior" | "ledger"; note: string };
   selected: Array<{ id: string; techniqueClass: string }>;
   rejected: Array<{ id: string; techniqueClass: string; reason: string }>;
   classes: Record<string, string>;
@@ -202,6 +204,7 @@ export function planScoutRound(candidates: readonly ScoutCandidate[], ledger: re
   const rejected: ScoutRoundPlan["rejected"] = [];
   const used = new Set<string>();
   let knobs = 0;
+  const cooled: Array<{ id: string; techniqueClass: string; kind: "prior" | "ledger"; age: number; order: number }> = [];
   for (const { candidate, techniqueClass } of ranked) {
     const knob = CLASS_BY_ID.get(techniqueClass)?.knob === true;
     const summary = summaries.get(techniqueClass);
@@ -209,9 +212,9 @@ export function planScoutRound(candidates: readonly ScoutCandidate[], ledger: re
     // Prior-results cooldown holds until this campaign has itself had a gain in the class, or the candidate names a differing mechanism.
     const priorCooled = priorVerdict?.cooldown === true && !(summary && (summary.accepted > 0 || (summary.bestImprovement ?? 0) > 0)) && !citesDifferingMechanism(candidate);
     if (selected.length >= policy.width) rejected.push({ id: candidate.id, techniqueClass, reason: "scout round is full" });
-    else if (priorCooled) rejected.push({ id: candidate.id, techniqueClass, reason: `${techniqueLabel(techniqueClass)} has ${priorVerdict?.negative} prior negative results in the project's history and no transferred gain; cite "differs from prior: <mechanism>" to override` });
+    else if (priorCooled) { cooled.push({ id: candidate.id, techniqueClass, kind: "prior", age: priorVerdict?.negative ?? 0, order: cooled.length }); rejected.push({ id: candidate.id, techniqueClass, reason: `${techniqueLabel(techniqueClass)} has ${priorVerdict?.negative} prior negative results in the project's history and no transferred gain; cite "differs from prior: <mechanism>" to override` }); }
     else if (used.has(techniqueClass)) rejected.push({ id: candidate.id, techniqueClass, reason: `another candidate already covers ${techniqueLabel(techniqueClass)} this round` });
-    else if (summary?.coolingDown) rejected.push({ id: candidate.id, techniqueClass, reason: `${techniqueLabel(techniqueClass)} was screened without a gain; on cooldown until ${policy.cooldown} other classes are tried (${summary.othersSinceLast} so far)` });
+    else if (summary?.coolingDown) { cooled.push({ id: candidate.id, techniqueClass, kind: "ledger", age: summary.othersSinceLast, order: cooled.length }); rejected.push({ id: candidate.id, techniqueClass, reason: `${techniqueLabel(techniqueClass)} was screened without a gain; on cooldown until ${policy.cooldown} other classes are tried (${summary.othersSinceLast} so far)` }); }
     else if (knob && knobs >= policy.maxKnobsPerRound) rejected.push({ id: candidate.id, techniqueClass, reason: "knob-level change; the round's knob slot is used" });
     else {
       selected.push({ id: candidate.id, techniqueClass });
@@ -219,7 +222,16 @@ export function planScoutRound(candidates: readonly ScoutCandidate[], ledger: re
       if (knob) knobs += 1;
     }
   }
-  return { selected, rejected, classes };
+  let liftedCooldown: ScoutRoundPlan["liftedCooldown"];
+  // A cooldown must never leave the scout with zero eligible classes: lift the oldest one (the class that has waited longest) and say so.
+  if (!selected.length && cooled.length) {
+    const oldest = [...cooled].sort((left, right) => Number(right.kind === "ledger") - Number(left.kind === "ledger") || right.age - left.age || left.order - right.order)[0]!;
+    const index = rejected.findIndex((entry) => entry.id === oldest.id);
+    if (index >= 0) rejected.splice(index, 1);
+    selected.push({ id: oldest.id, techniqueClass: oldest.techniqueClass });
+    liftedCooldown = { id: oldest.id, techniqueClass: oldest.techniqueClass, kind: oldest.kind, note: `Every candidate class was on cooldown; lifted the oldest (${techniqueLabel(oldest.techniqueClass)}, ${oldest.kind === "ledger" ? `${oldest.age} other classes tried since` : `${oldest.age} prior negatives`}) so the scout round is not empty.` };
+  }
+  return { ...(liftedCooldown ? { liftedCooldown } : {}), selected, rejected, classes };
 }
 
 export interface ScreenOutcome {

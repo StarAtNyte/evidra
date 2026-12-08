@@ -24,7 +24,7 @@ export interface Handoff {
   reason: string;
   projectRoot: string;
   stateDirectory: string;
-  campaign?: { status?: string; goal?: string; startedAt?: string; cycle?: number; step?: string | null; windDown?: { startedAt: string; reasons: string[] } };
+  campaign?: { status?: string; goal?: string; startedAt?: string; cycle?: number; step?: string | null; windDown?: { startedAt: string; reasons: string[] }; idleIntervention?: { cycle: number; at: string; evaluatedTotal: number; diagnosis: string; actions: string[] } };
   metric?: { name: string; direction: "maximize" | "minimize" };
   budget?: { mode: string; target: SoftBudgetState | { targetMinutes: number }; usedMinutes: number; tokensUsed: number; slides: SoftBudgetState["slides"]; assessment?: Pick<BudgetAssessment, "action" | "reasons" | "projectedEndMinutes" | "extendReasons" | "usedFraction"> };
   champion?: {
@@ -94,7 +94,18 @@ export function readCycleHistory(store: ResearchStore, campaignStartedAt: string
   return store.eventsByType("budget.cycle.snapshot")
     .map((event) => event.payload as CycleSnapshot & { campaignStartedAt?: string })
     .filter((payload) => !campaignStartedAt || payload.campaignStartedAt === campaignStartedAt)
-    .map(({ cycle, at, keptTotal, resolvedTotal }) => ({ cycle, at, keptTotal, resolvedTotal }));
+    .map(({ cycle, at, keptTotal, resolvedTotal, evaluatedTotal }) => ({ cycle, at, keptTotal, resolvedTotal, ...(typeof evaluatedTotal === "number" ? { evaluatedTotal } : {}) }));
+}
+
+/** Experiments of this campaign that produced a metric (a recorded stage result with a finite metric). */
+export function countEvaluatedExperiments(store: ResearchStore, campaignStartedAt: string | undefined): number {
+  const evaluated = new Set<string>();
+  for (const event of store.eventsByType("experiment.stage.result_recorded")) {
+    if (campaignStartedAt && event.createdAt < campaignStartedAt) continue;
+    const payload = event.payload as { experimentId?: unknown; metric?: unknown };
+    if (typeof payload.metric === "number" && Number.isFinite(payload.metric)) evaluated.add(String(payload.experimentId ?? event.createdAt));
+  }
+  return evaluated.size;
 }
 
 /** Cumulative kept / resolved counters from the improvement ledger and finished training jobs. */
@@ -130,9 +141,9 @@ export function collectHandoff(input: CollectInput): Handoff {
   if (!existsSync(input.statePath)) { handoff.nextActions = ["No campaign state found; start one with `evidra challenge start` (or `evidra daemon install`)."]; return handoff; }
   const store = new ResearchStore(input.statePath);
   try {
-    const campaign = store.campaign() as (Record<string, unknown> & { status?: string; goal?: string; startedAt?: string; currentCycle?: number; softBudget?: SoftBudgetState; windDown?: { startedAt: string; reasons: string[] }; budgetMinutes?: number; runtime?: { agentTokenBudget?: number } }) | undefined;
+    const campaign = store.campaign() as (Record<string, unknown> & { status?: string; goal?: string; startedAt?: string; currentCycle?: number; softBudget?: SoftBudgetState; windDown?: { startedAt: string; reasons: string[] }; idleIntervention?: { cycle: number; at: string; evaluatedTotal: number; diagnosis: string; actions: string[] }; budgetMinutes?: number; runtime?: { agentTokenBudget?: number } }) | undefined;
     const startedAt = campaign?.startedAt;
-    if (campaign) handoff.campaign = { status: campaign.status, goal: campaign.goal, startedAt, cycle: campaign.currentCycle, step: store.schedulerState().currentStep, ...(campaign.windDown ? { windDown: campaign.windDown } : {}) };
+    if (campaign) handoff.campaign = { status: campaign.status, goal: campaign.goal, startedAt, cycle: campaign.currentCycle, step: store.schedulerState().currentStep, ...(campaign.windDown ? { windDown: campaign.windDown } : {}), ...(campaign.idleIntervention ? { idleIntervention: campaign.idleIntervention } : {}) };
     // Budget.
     if (campaign && startedAt) {
       const settings = resolveBudgetSettings(competition?.budget as never);
@@ -255,6 +266,7 @@ export function nextActions(handoff: Handoff): string[] {
   if (top.length) actions.push(`Test the highest-ranked open hypotheses: ${top.map((row) => `${row.title}${row.priorScore === undefined ? "" : ` (prior ${row.priorScore.toFixed(2)})`}`).join("; ")}.`);
   const unevaluated = Object.entries(handoff.ledgerByClass).filter(([, value]) => value.unevaluated > 0).map(([name]) => name);
   if (unevaluated.length) actions.push(`Re-run the UNEVALUATED (not refuted) families: ${unevaluated.join(", ")}.`);
+  if (handoff.campaign?.windDown?.reasons.some((reason) => reason.startsWith("Director idle"))) actions.push("The director went idle (no evaluated experiments) and stayed idle after the cooldown intervention; read the idle diagnosis in the final report and fix what blocks experiments (compliance, failure-driven allocation, tooling) before resuming.");
   if (handoff.budget?.assessment?.action === "early-finish") actions.push("The campaign ended early on stagnation; change the search direction (new family/representation) rather than continuing the same line.");
   if (!champion) actions.push("No champion yet: check the baseline and the evaluator (`evidra launch evaluator-preflight`) before spending more budget.");
   actions.push(`To continue: \`${handoff.resume.fromHandoff} --extend 2h\` (or \`evidra daemon start\` under systemd).`);
@@ -269,6 +281,8 @@ export function renderFinalReport(handoff: Handoff): string {
   lines.push(`# Evidra campaign report`, "", `Written ${handoff.writtenAt} (${handoff.reason}). Project ${handoff.projectRoot}.`, "");
   lines.push("## Status", `- Campaign: ${handoff.campaign?.status ?? "none"}${handoff.campaign?.goal ? ` · goal: ${handoff.campaign.goal}` : ""}`);
   if (handoff.campaign?.windDown) lines.push(`- Wind-down started ${handoff.campaign.windDown.startedAt}: ${handoff.campaign.windDown.reasons.join("; ")}`);
+  const idleDiagnosis = handoff.campaign?.idleIntervention;
+  if (idleDiagnosis) lines.push(`- Director idle diagnosis (cycle ${idleDiagnosis.cycle}): ${idleDiagnosis.diagnosis}${idleDiagnosis.actions.length ? ` Interventions: ${idleDiagnosis.actions.join("; ")}.` : ""}`);
   if (handoff.budget) {
     const target = handoff.budget.target as Partial<SoftBudgetState>;
     lines.push(`- Budget (${handoff.budget.mode}): used ${handoff.budget.usedMinutes} min, ${handoff.budget.tokensUsed} tokens; target ${target.targetMinutes ?? "?"} min, ceiling ${target.ceilingMinutes ?? "?"} min`);
