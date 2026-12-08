@@ -1,0 +1,97 @@
+# Run Evidra headless on a new challenge (cheat sheet)
+
+All commands below were verified on a toy project (`competition.json` scoring `abs(PARAM-3)`), Node 22.
+
+## Setup
+```bash
+source ~/.nvm/nvm.sh                       # Node 22
+cd /path/to/evidra && npm install && npm run build
+git checkout package-lock.json             # npm install rewrites it; do not commit that
+alias evidra='node /path/to/evidra/dist/cli.js'
+node dist/cli.js doctor --json             # need git, rg, a provider (codex/claude/local)
+```
+The project directory must be a git repo with `competition.json` at its root; commit your files first
+(experiments run in git worktrees of HEAD). Evidra treats the cwd as the project root if it holds
+`competition.json`, `details.md` or `.sota/`. Override with `EVIDRA_WORKSPACE_ROOT` and `EVIDRA_STATE_DIR`.
+Run every command from the project dir.
+
+## Minimal competition.json
+```json
+{"id":"toy","name":"Toy","taskType":"toy","datasetRevision":"v1","workspacePath":".",
+ "metric":{"name":"adjusted_score","direction":"minimize"},
+ "evaluator":{"command":["python3","score.py"],"estimatorPath":"param.txt",
+   "holdoutCommand":["python3","holdout.py"],
+   "unitScores":{"path":"units.csv","idColumn":"id","scoreColumn":"score","segmentColumns":["seg"]}},
+ "baselineCommand":["python3","score.py"],"experimentCommand":["python3","score.py"],
+ "ratchet":{"mode":"auto","minLowerBound":0,"minUnits":30,"clusterBy":"seg"},
+ "scout":{"enabled":true,"width":2,"promoteTop":1},
+ "execution":{"environment":{},"supportFiles":["score.py"],
+   "reducedValidationCommand":["python3","score.py","--limit","4"]}}
+```
+(`holdoutCommand`, `clusterBy` and `reducedValidationCommand` are schema-valid optional extras; the toy run
+verified the rest.)
+- The evaluator prints JSON containing the metric name (`{"adjusted_score": 3.0}`).
+- `execution.environment` is an object (NAME: value), not a list.
+- `evaluator.unitScores`: file written by the evaluator (CSV/TSV/JSONL/JSON, parquet with pandas); enables the
+  paired-bootstrap ratchet (`ratchet.*`: confidence, minLowerBound, clusterBy, requireSegments, guardSegments)
+  and `evidra analyze loss|campaign|paired`. Needs at least `ratchet.minUnits` (default 30) units.
+- `evaluator.holdoutCommand`: hidden-data evaluator; champion only if no holdout regression. Never shown to agents.
+- `execution.reducedValidationCommand`: cheap screen used by scout; without it, scout variants run the full evaluator.
+- `execution.dataPaths` / `supportFiles`: untracked data/files copied into each worktree.
+- Also available: `maxParallelExperiments`, `smokeCommand`, `verificationCommand(s)`, `requiredArtifacts`.
+
+## Launch
+```bash
+evidra init competition.json               # creates .sota/ and competitions/<id>/
+evidra challenge baseline                  # canonical baseline (prints metrics JSON)
+evidra challenge start --provider codex --budget 4h --lanes 3 --autonomy fast \
+   --scout 4 --goal "Minimize adjusted_score" 2>&1 | tee -a campaign.log
+```
+Headless = this command, no TUI. For long jobs run it under `nohup ... &`, tmux, or a systemd unit.
+Useful flags: `--skip-baseline` (reuse recorded baseline), `--model` (default gpt-6-luna), `--thinking`,
+`--gpu-budget`, `--agent-token-budget`, `--lane-budget`, `--limit-policy auto|wait|fallback|stop`,
+`--executor local|container|modal|slurm`, `--stop "<condition>"`.
+
+## Scout rounds
+- In a campaign: `--scout N` (2-5) or the `scout` block. The director proposes N hypotheses from different
+  technique classes; one per class is screened, the best promoted.
+- Standalone, no LLM: `evidra scout run variants.json --width 2 --parallel 2 [--promote-top 1] [--screen-only]`
+  with `variants.json` = `[{"title":"p2","family":"alpha","env":{"PARAM":"2"}}, ...]` (env-var variants of the
+  committed code). Then `evidra scout ledger | classes | classify <text> | judge [experiments...]`.
+- Results: `evidra improvements [--verify]` (hash-chained ratchet ledger, also `.sota/IMPROVEMENTS.md`).
+
+## Resume / control
+```bash
+evidra challenge status
+evidra challenge start --resume [--resume-run <startedAt>] [--autonomy fast] ...same provider/model/lanes...
+evidra challenge pause | resume | stop | budget
+evidra challenge finalize                  # runs submission.finalizeCommand on the best experiment
+```
+After a killed process, status still says "running"; run `challenge start --resume` (it recovers abandoned
+cycle tickets and partial Codex traces). Provider/model/lanes/executor must match the saved run.
+Submissions never happen automatically (`submissionPolicy.requireHumanApproval`).
+
+## State and logs (all under the project dir)
+- `.sota/database.sqlite` durable state; `.sota/improvements.json`, `.sota/IMPROVEMENTS.md`
+- `.sota/transcripts/<date>/research-<cycle>-<ts>.jsonl` agent transcripts; `.sota/traces/`
+- `.sota/worktrees/` experiment worktrees; `.sota/worker-home/` isolated codex home; `.sota/backups/`
+- `competitions/<id>/` manifest copy, experiments, reports, submissions
+- `evidra status`, `evidra usage`, `evidra attention`, `evidra dashboard` (web view)
+
+## How the director calls codex headlessly
+Via the Codex SDK (`src/agents/codex-exec.ts`, `runCodexSdkAttempt`), using the local `codex` login (ChatGPT
+subscription; check `codex login status`). No extra flags: `--provider codex` is the default. Each lane gets an
+isolated workspace/sandbox (read-only for research roles); turns have a 30 min cap or the remaining budget.
+On usage limit, `--limit-policy auto` falls back to a local Ollama model (`--fallback-model`,
+`EVIDRA_FALLBACK_MODEL`) or waits for the reset. Providers `claude` and `local` work the same way.
+
+## Gotchas
+- Default autonomy is `safe`: experiments are only proposed ("held by SAFE permissions ... ready for explicit
+  approval") and nothing runs unattended. Use `--autonomy fast` for unattended runs (resume can change it).
+- Commit the competition files before `init`/experiments; worktrees are cut from the committed HEAD. Untracked
+  data must be listed in `execution.dataPaths` / `supportFiles`.
+- `npm install` modifies `package-lock.json`; leave it out of commits.
+- `doctor` reports podman/slurm/modal-auth missing: irrelevant for `--executor local`.
+- Short budgets (5m) are smoke tests: each cycle takes minutes of LLM time and ~50k+ tokens.
+- Killing `challenge start` is not a clean stop; prefer `evidra challenge pause|stop` from a second shell.
+- Do not `pkill -f "challenge start"` from a shell whose own command line contains that text.
