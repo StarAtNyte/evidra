@@ -117,6 +117,8 @@ export interface ScoutLedgerEntry {
   recordedAt?: string;
   /** The evaluator could not run: the idea was not evaluated, so the entry is ignored by cooldown and tried-class counts. */
   infra?: boolean;
+  /** The patch exceeded the evaluator memory cap: unevaluated, ignored like an infrastructure failure. */
+  resource?: boolean;
 }
 
 export interface ScoutClassSummary {
@@ -133,7 +135,7 @@ export interface ScoutClassSummary {
 
 /** Summarize the tried-classes ledger. Entries are oldest first. */
 export function summarizeScoutLedger(allEntries: readonly ScoutLedgerEntry[], policy: Pick<ScoutPolicy, "cooldown">): ScoutClassSummary[] {
-  const entries = allEntries.filter((entry) => !entry.infra);
+  const entries = allEntries.filter((entry) => !entry.infra && !entry.resource);
   const byClass = new Map<string, ScoutClassSummary & { lastIndex: number; validEntries: number }>();
   entries.forEach((entry, index) => {
     const summary = byClass.get(entry.techniqueClass) ?? { techniqueClass: entry.techniqueClass, label: techniqueLabel(entry.techniqueClass), screens: 0, fulls: 0, bestImprovement: null, accepted: 0, othersSinceLast: 0, coolingDown: false, lastIndex: index, validEntries: 0 };
@@ -238,7 +240,7 @@ export function promoteScoutScreens(outcomes: readonly ScreenOutcome[], policy: 
   const eligible = scored.filter(({ outcome }) => outcome.valid && typeof outcome.metric === "number" && Number.isFinite(outcome.metric))
     .sort((left, right) => (right.outcome.rank ?? sign * (right.outcome.metric as number)) - (left.outcome.rank ?? sign * (left.outcome.metric as number)));
   const promoted: string[] = [];
-  const decisions = scored.map(({ outcome, improvement }) => ({ experimentId: outcome.experimentId, improvement, promoted: false, reason: outcome.valid ? "" : outcome.failureReason ?? "screen failed or reported no metric" }));
+  const decisions = scored.map(({ outcome, improvement }) => ({ experimentId: outcome.experimentId, improvement, promoted: false, reason: outcome.valid ? "" : outcome.failureReason ?? "screen produced no metric and no failure evidence was captured (UNEVALUATED)" }));
   for (const { outcome, improvement } of eligible) {
     const decision = decisions.find((entry) => entry.experimentId === outcome.experimentId)!;
     if (promoted.length >= policy.promoteTop) { decision.reason = `ranked below the top ${policy.promoteTop}`; continue; }
@@ -280,6 +282,7 @@ export function scoutLedgerFromEvents(events: ReadonlyArray<{ payload: unknown; 
       improvement: typeof payload.improvement === "number" && Number.isFinite(payload.improvement) ? payload.improvement : null,
       valid: payload.valid === true,
       ...(payload.infra === true ? { infra: true } : {}),
+      ...(payload.resource === true ? { resource: true } : {}),
       ...(typeof payload.promoted === "boolean" ? { promoted: payload.promoted } : {}),
       ...(typeof payload.accepted === "boolean" ? { accepted: payload.accepted } : {}),
       ...(event.createdAt ? { recordedAt: event.createdAt } : {}),

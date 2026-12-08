@@ -244,6 +244,9 @@ export const CompetitionConfigSchema = z.object({
      * but needed by the evaluator. Each is symlinked from the main checkout into every experiment worktree,
      * not copied, so large environments and datasets are shared. */
     worktreeLinks: z.array(z.string().min(1)).default([]),
+    /** The evaluator's memory cap, for example "6G" (the systemd-run MemoryMax of the evaluator wrapper). Shown to the director
+     * and used to classify out-of-memory kills as resource_exceeded rather than infrastructure or a refuted idea. */
+    memoryHint: z.string().min(1).optional(),
     /** Run the evaluator in a throwaway worktree before the first experiment and after any competition.json change. Default on. */
     evaluatorPreflight: z.boolean().optional(),
   }).optional(),

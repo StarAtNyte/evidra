@@ -114,7 +114,7 @@ import { learnPromotionPolicy, promotionObservations } from "./core/promotion-le
 import { compareHarnesses, compareProviderRoutes, compareSearchPolicies, evaluateHarnessComponentAblations, evaluateHarnessGeneralization, evaluateHarnessRetention, evaluateProviderGeneralization, harnessParetoFrontier, parseHarnessTrial, scoreHarnessTrials, scoreSearchPolicies, validateBenchmarkProtocol, type HarnessTrial } from "./core/harness-scorecard.js";
 import { captureProtectedFiles, changedProtectedFiles } from "./core/integrity.js";
 import { linkWorktreePaths, stageExperimentInputs } from "./core/experiment-inputs.js";
-import { captureFailureEvidence, UNEVALUATED_NOTICE, failureReason, latestFailureEvidence, recentOutcomesAllInfra, type EvaluationOutcome, type FailureEvidence } from "./core/failure-evidence.js";
+import { captureFailureEvidence, detectResourceExceeded, UNEVALUATED_NOTICE, failureReason, latestFailureEvidence, recentOutcomesAllInfra, type EvaluationOutcome, type FailureEvidence } from "./core/failure-evidence.js";
 import { assessHypothesisQuality } from "./core/hypothesis-quality.js";
 import { assessResearchDecisionRubric } from "./core/research-rubric.js";
 import { assertValidationPolicy, lockValidationPolicy, readValidationPolicyLock, unlockValidationPolicy } from "./core/validation-lock.js";
@@ -548,7 +548,7 @@ function scoutScreenEvidence(store: ResearchStore, config: ReturnType<typeof act
     const runId = typeof screen?.runId === "string" ? screen.runId : undefined;
     if (!screen || metric === undefined) {
       const failure = experimentFailureEvidence(store, experimentId);
-      return { experimentId, runId, valid: false, improvement: null, mode: "reduced_screen", note: failure ? failureReason(failure) : "screen failed or reported no metric", ...(failure ? { failure } : {}) };
+      return { experimentId, runId, valid: false, improvement: null, mode: "reduced_screen", note: failure ? failureReason(failure) : "screen produced no metric and no failure evidence was captured (UNEVALUATED)", ...(failure ? { failure } : {}) };
     }
     const candidatePath = typeof screen.unitScoresPath === "string" ? screen.unitScoresPath : undefined;
     const evidence = pairedRatchetEvidence(config, referencePath, candidatePath, policy);
@@ -569,8 +569,8 @@ function judgeScoutScreens(resultStore: ResearchStore, config: ReturnType<typeof
       for (const decision of promotion.decisions) {
         const screen = screens.find((entry) => entry.experimentId === decision.experimentId)!;
         const described = describe(decision.experimentId);
-        resultStore.appendEvent("research.scout.recorded", { experimentId: decision.experimentId, stage: "screen", improvement: screen.improvement, valid: screen.valid, promoted: decision.promoted, reason: decision.reason, mode: screen.mode, metric: screen.metric ?? null, ...(screen.failure?.kind === "infra" ? { infra: true } : {}), ...(screen.failure ? { unevaluated: true } : {}), ...described });
-        appendImprovement(stateDirectory, { campaignStartedAt: activeCampaignStart(resultStore), experimentId: decision.experimentId, runId: screen.runId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: screen.referenceId, candidateMetric: screen.metric ?? null, improvement: screen.improvement, accepted: decision.promoted, verdict: decision.promoted ? "promoted" : screen.valid ? "screened_out" : screen.failure?.kind === "infra" ? "infra_failed" : "screen_failed", mode: screen.mode, reason: `${decision.reason}${screen.note && screen.valid ? `; ${screen.note}` : ""}`, ...(screen.ci ? { ci: screen.ci } : {}) });
+        resultStore.appendEvent("research.scout.recorded", { experimentId: decision.experimentId, stage: "screen", improvement: screen.improvement, valid: screen.valid, promoted: decision.promoted, reason: decision.reason, mode: screen.mode, metric: screen.metric ?? null, ...(screen.failure?.kind === "infra" ? { infra: true } : {}), ...(screen.failure?.kind === "resource" ? { resource: true } : {}), ...(screen.failure ? { unevaluated: true } : {}), ...described });
+        appendImprovement(stateDirectory, { campaignStartedAt: activeCampaignStart(resultStore), experimentId: decision.experimentId, runId: screen.runId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: screen.referenceId, candidateMetric: screen.metric ?? null, improvement: screen.improvement, accepted: decision.promoted, verdict: decision.promoted ? "promoted" : screen.valid ? "screened_out" : screen.failure?.kind === "infra" ? "infra_failed" : screen.failure?.kind === "resource" ? "resource_exceeded" : "screen_failed", mode: screen.mode, reason: `${decision.reason}${screen.note && screen.valid ? `; ${screen.note}` : ""}`, ...(screen.ci ? { ci: screen.ci } : {}) });
         console.log(`${decision.promoted ? "PROMOTE" : "drop   "} ${described.title} [${described.techniqueClass}] improvement ${screen.improvement ?? "n/a"} (${screen.mode}${screen.ci ? ` CI [${screen.ci.lower.toPrecision(3)}, ${screen.ci.upper.toPrecision(3)}]` : ""}) - ${decision.reason}`);
       }
   return promotion;
@@ -6245,7 +6245,16 @@ research
         });
       });
       const failureClasses: string[] = [
-        ...recentRuns.map((entry) => (entry.payload as { failureClass?: unknown }).failureClass).filter((failureClass): failureClass is string => typeof failureClass === "string" && failureClass.length > 0),
+        ...recentRuns.flatMap((entry) => {
+          const failureClass = (entry.payload as { failureClass?: unknown }).failureClass;
+          if (typeof failureClass !== "string" || !failureClass.length) return [];
+          // A failure class is only reported with captured evidence behind it: a resource-cap kill is its own class, and a
+          // "dependency" or memory label with no recorded command/output is not passed on as a diagnosis.
+          const evidence = experimentFailureEvidence(store, String((entry as { id?: unknown }).id ?? "").replace(/-\d+$/, ""));
+          if (evidence?.kind === "resource") return ["resource_exceeded"];
+          if ((failureClass === "dependency" || failureClass === "memory_exhausted") && !evidence) return [];
+          return [failureClass];
+        }),
         ...nativeFailureClasses,
         ...(verificationPressure ? ["verification"] : []),
       ];
@@ -6902,7 +6911,7 @@ research
           const directorScoutPolicy = campaignScoutPolicy(verifiedStateStore, adapter.config, options.scout);
           const scoutContext = directorScoutPolicy.enabled ? scoutBrief(campaignScoutLedger(verifiedStateStore, adapter.config.metric), directorScoutPolicy) : null;
           const priorContext = priorBrief(priorResultRecords(verifiedStateStore));
-          const failureContext = evaluatorFailureContext(verifiedStateStore, experimentHistory.experimentLog);
+          const failureContext = evaluatorFailureContext(verifiedStateStore, experimentHistory.experimentLog, adapter.config.execution?.memoryHint);
           const lossAnalysis = campaignLossAnalysis(verifiedStateStore, adapter.config, experimentHistory.champion?.experimentId);
           if (lossAnalysis && "brief" in lossAnalysis) ideationAnalysis.set(stateDirectory, analysisNumbersFromBrief(lossAnalysis.brief));
           const ideationContext = campaignIdeationContext(stateDirectory, verifiedStateStore, adapter.config);
@@ -7668,9 +7677,9 @@ research
             const screened = screenedCandidates.find((entry) => entry.experimentId === screenDecision.experimentId);
             const screenFailure = screened?.valid === true ? undefined : experimentFailureEvidence(promotionStore, screenDecision.experimentId);
             const screenReason = screenFailure ? failureReason(screenFailure) : screenDecision.reason;
-            promotionStore.appendEvent("research.scout.recorded", { cycle, experimentId: screenDecision.experimentId, stage: "screen", improvement: screenDecision.improvement, valid: screened?.valid === true, promoted: screenDecision.promoted, reason: screenReason, ...(screenFailure?.kind === "infra" ? { infra: true } : {}), ...(screenFailure ? { unevaluated: true } : {}), referenceScreen: referenceScreen ?? null, metric: screened?.metric ?? null, ...described });
+            promotionStore.appendEvent("research.scout.recorded", { cycle, experimentId: screenDecision.experimentId, stage: "screen", improvement: screenDecision.improvement, valid: screened?.valid === true, promoted: screenDecision.promoted, reason: screenReason, ...(screenFailure?.kind === "infra" ? { infra: true } : {}), ...(screenFailure?.kind === "resource" ? { resource: true } : {}), ...(screenFailure ? { unevaluated: true } : {}), referenceScreen: referenceScreen ?? null, metric: screened?.metric ?? null, ...described });
             try {
-              appendImprovement(stateDirectory, { campaignStartedAt: campaign.startedAt, experimentId: screenDecision.experimentId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: referenceScreen === undefined ? undefined : "reference-screen", referenceMetric: referenceScreen ?? null, candidateMetric: screened?.metric ?? null, improvement: screenDecision.improvement, accepted: screenDecision.promoted, verdict: screenDecision.promoted ? "promoted" : screened?.valid ? "screened_out" : screenFailure?.kind === "infra" ? "infra_failed" : "screen_failed", mode: "reduced_screen", reason: screenReason });
+              appendImprovement(stateDirectory, { campaignStartedAt: campaign.startedAt, experimentId: screenDecision.experimentId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: referenceScreen === undefined ? undefined : "reference-screen", referenceMetric: referenceScreen ?? null, candidateMetric: screened?.metric ?? null, improvement: screenDecision.improvement, accepted: screenDecision.promoted, verdict: screenDecision.promoted ? "promoted" : screened?.valid ? "screened_out" : screenFailure?.kind === "infra" ? "infra_failed" : screenFailure?.kind === "resource" ? "resource_exceeded" : "screen_failed", mode: "reduced_screen", reason: screenReason });
             } catch (error) {
               promotionStore.appendEvent("experiment.improvement_ledger.failed", { experimentId: screenDecision.experimentId, error: error instanceof Error ? error.message : String(error) });
             }
@@ -8403,6 +8412,8 @@ async function runStageWithRepair<T extends StageResult>(context: RepairContext,
     const output = { exitCode: failure.exitCode ?? null, stdout: failure.stdout ?? "", stderr: failure.stderr ?? "" };
     const classification = classifyLaunchFailure({ exitCode: output.exitCode, output: `${output.stderr}\n${output.stdout}` }, policy);
     const kind = classification.kind === "infra" ? "infra" : "experiment";
+    // An evaluator killed for exceeding its memory cap is the patch's fault: no repair agent can fix that from here.
+    if (detectResourceExceeded({ exitCode: output.exitCode, output: `${output.stderr}\n${output.stdout}`, memoryHint: context.config.execution?.memoryHint })) break;
     // Timeouts and resource exhaustion are measurements of the idea, not code to debug.
     if (kind === "experiment" && /timeout|oom|memory/i.test(String(failure.failureClass ?? ""))) break;
     console.log(`${context.experimentId}: ${stage} failed (${kind}: ${classification.reason}); repair attempt ${attempt}/${maxAttempts}.`);
@@ -8453,6 +8464,9 @@ async function runStageWithRepair<T extends StageResult>(context: RepairContext,
  */
 function recordLaunchFailure(store: ResearchStore, config: CompetitionConfig, experimentId: string, stage: string, outcome: { exitCode: number | null; output: string; durationSeconds?: number }): LaunchClassification {
   const policy = resolveLaunchPolicy(config.launch);
+  // A memory-cap kill is a property of the patch, not of the launch path: it must not feed the systemic-failure halt.
+  const resource = detectResourceExceeded({ exitCode: outcome.exitCode, output: outcome.output, memoryHint: config.execution?.memoryHint });
+  if (resource) return { kind: "experiment", reason: resource.reason, signature: "resource_exceeded" };
   const classification = classifyLaunchFailure(outcome, policy);
   store.appendEvent("experiment.launch.failure", { experimentId, stage, kind: classification.kind, reason: classification.reason, signature: classification.signature, durationSeconds: outcome.durationSeconds ?? null, at: new Date().toISOString() });
   const failures = store.eventsByType("experiment.launch.failure").map((event) => event.payload as RecordedFailure);
@@ -8465,7 +8479,7 @@ function recordLaunchFailure(store: ResearchStore, config: CompetitionConfig, ex
  * output, infra-vs-idea classification) and store it as an event the ledger and the director read.
  */
 function recordFailureEvidence(store: ResearchStore, config: CompetitionConfig, experimentId: string, stage: string, outcome: { command: string[]; exitCode: number | null; stdout?: string; stderr?: string; durationSeconds?: number; failureClass?: string }): FailureEvidence {
-  const evidence = captureFailureEvidence({ stage, ...outcome, policy: resolveLaunchPolicy(config.launch) });
+  const evidence = captureFailureEvidence({ stage, ...outcome, ...(config.execution?.memoryHint ? { memoryHint: config.execution.memoryHint } : {}), policy: resolveLaunchPolicy(config.launch) });
   store.appendEvent("experiment.evaluator.failure", { experimentId, stage, kind: evidence.kind, reason: evidence.reason, evidence });
   return evidence;
 }
@@ -8495,7 +8509,7 @@ function campaignEvaluationOutcomes(store: ResearchStore): EvaluationOutcome[] {
 }
 
 /** Unevaluated recent attempts, with their captured evidence, for the director's context. */
-function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<ReturnType<typeof campaignSearchState>["experimentLog"][number]>): Record<string, unknown> | undefined {
+function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<ReturnType<typeof campaignSearchState>["experimentLog"][number]>, memoryHint?: string): Record<string, unknown> | undefined {
   const unevaluated = log.filter((entry) => entry.unevaluated).slice(-8);
   if (!unevaluated.length) return undefined;
   const lastPreflight = [...store.eventsByType("preflight.evaluator.completed").map((event) => ({ ok: true, event })), ...store.eventsByType("preflight.evaluator.failed").map((event) => ({ ok: false, event }))]
@@ -8503,6 +8517,8 @@ function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<Return
   return {
     notice: UNEVALUATED_NOTICE,
     instruction: "These ideas were NOT evaluated. If failureKind is infra, the evaluator could not run; Evidra re-checks the pre-flight and retries them once, so do not propose a dependency or environment change yourself and do not stop. Keep proposing new hypotheses; you may re-propose an unevaluated idea. Read outputTail for the real cause before explaining a failure.",
+    ...(memoryHint ? { evaluatorMemoryCap: memoryHint } : {}),
+    ...(unevaluated.some((entry) => entry.resource) ? { resourceExceeded: `Attempts with failureKind "resource" exceeded the evaluator memory cap${memoryHint ? ` of ${memoryHint}` : ""}. They were never scored: reduce the patch's memory use or ask for a larger cap. They are not refuted ideas and not dependency failures.` } : {}),
     evaluatorPreflight: lastPreflight ? { passed: lastPreflight.ok, at: (lastPreflight.event.payload as { at?: unknown }).at ?? null } : null,
     attempts: unevaluated.map((entry) => ({ experimentId: entry.experimentId, idea: entry.idea, status: entry.status, ...entry.failure })),
   };
@@ -8564,8 +8580,32 @@ async function runEvaluatorPreflight(adapter: ReturnType<typeof activeCompetitio
   } finally { store.close(); }
 }
 
+/**
+ * Run one experiment process. Whatever happens inside it, a non-zero exit leaves an
+ * `experiment.evaluator.failure` event: when the child recorded none (it died before or outside a
+ * stage that captures evidence: feasibility check, repair, crash), the child's own stdout/stderr tail is
+ * captured here so the ledger and the director never see "failed" without a command, exit code and output.
+ */
+async function withFailureEvidence<T extends { exitCode: number; stdout?: string; stderr?: string }>(experimentId: string, run: () => Promise<T>): Promise<T> {
+  const countFor = (): number => {
+    const store = new ResearchStore(statePath);
+    try { return store.eventsByType("experiment.evaluator.failure").filter((event) => (event.payload as { experimentId?: unknown }).experimentId === experimentId).length; } finally { store.close(); }
+  };
+  const before = countFor();
+  const result = await run();
+  if (result.exitCode === 0 || countFor() > before) return result;
+  const store = new ResearchStore(statePath);
+  try {
+    const script = process.argv[1] ?? "evidra";
+    const evidence = recordFailureEvidence(store, activeCompetition().config, experimentId, "run", { command: [process.execPath, script, "experiment", "run", experimentId], exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr });
+    console.log(`Experiment ${experimentId}: no stage recorded failure evidence; captured from the run output. ${failureReason(evidence, 4)}`);
+  } finally { store.close(); }
+  return result;
+}
+
 /** Run an experiment stage; one infrastructure failure is retried once after a fresh pre-flight passes. */
-async function withInfraRetry<T extends { exitCode: number }>(experimentId: string, run: () => Promise<T>): Promise<T> {
+async function withInfraRetry<T extends { exitCode: number; stdout?: string; stderr?: string }>(experimentId: string, runOnce: () => Promise<T>): Promise<T> {
+  const run = () => withFailureEvidence(experimentId, runOnce);
   const first = await run();
   if (first.exitCode === 0) return first;
   const store = new ResearchStore(statePath);
@@ -8969,9 +9009,16 @@ experiment.command("run")
       executionPlan = advanceExecutionStage(executionPlan, "smoke", smoke.status === "completed" ? "completed" : "failed");
       const smokeStore = new ResearchStore(statePath);
       smokeStore.appendEvent(smoke.status === "completed" ? "experiment.stage.smoke.completed" : "experiment.stage.smoke.failed", { experimentId: id, runId: smoke.runId, metric: smoke.metrics[primaryMetricName] ?? null, exitCode: smoke.exitCode, command: smokeCommand });
-      if (smoke.status !== "completed") smokeStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: "failed", executionPlan } });
+      if (smoke.status !== "completed") {
+        const launchFailure = recordLaunchFailure(smokeStore, adapter.config, id, "smoke", { exitCode: smoke.exitCode ?? null, output: `${smokeResult.stderr ?? ""}\n${smokeResult.stdout ?? ""}`, durationSeconds: smokeResult.durationSeconds });
+        const smokeFailure = recordFailureEvidence(smokeStore, adapter.config, id, "smoke", { command: smokeResult.command ?? smokeCommand, exitCode: smoke.exitCode ?? null, stdout: smokeResult.stdout, stderr: smokeResult.stderr, durationSeconds: smokeResult.durationSeconds, failureClass: smokeResult.failureClass });
+        const infra = smokeFailure.kind === "infra" || (smokeFailure.kind !== "resource" && launchFailure.kind === "infra");
+        smokeStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: infra ? "proposed" : "failed", ...(infra ? { infraFailure: smokeFailure.kind === "infra" ? smokeFailure.reason : launchFailure.reason } : {}), executionPlan } });
+        smokeStore.close();
+        if (infra) process.exitCode = 75;
+        throw new Error(`${infra ? "Launch-path failure (not an experiment result; no attempt counted)" : "Smoke validation failed"} (${smoke.exitCode}): ${failureReason(smokeFailure, 12)}`);
+      }
       smokeStore.close();
-      if (smoke.status !== "completed") throw new Error(`Smoke validation failed (${smoke.exitCode}): ${smoke.stderr || smoke.stdout}`);
     } else {
       executionPlan = advanceExecutionStage(executionPlan, "smoke", "skipped");
       const stageStore = new ResearchStore(statePath);
@@ -9023,7 +9070,7 @@ experiment.command("run")
       if (reduced.status !== "completed") {
         const launchFailure = recordLaunchFailure(reducedStore, adapter.config, id, "reduced_validation", { exitCode: reduced.exitCode ?? null, output: `${reducedResult.stderr ?? ""}\n${reducedResult.stdout ?? ""}`, durationSeconds: reducedResult.durationSeconds });
         const failureEvidence = recordFailureEvidence(reducedStore, adapter.config, id, "reduced_validation", { command: reducedResult.command ?? reducedCommand, exitCode: reduced.exitCode ?? null, stdout: reducedResult.stdout, stderr: reducedResult.stderr, durationSeconds: reducedResult.durationSeconds, failureClass: reducedResult.failureClass });
-        const infra = launchFailure.kind === "infra" || failureEvidence.kind === "infra";
+        const infra = failureEvidence.kind === "infra" || (failureEvidence.kind !== "resource" && launchFailure.kind === "infra");
         const parked = infra || Boolean(reducedStage.escalated);
         reducedStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: parked ? "proposed" : "failed", ...(infra ? { infraFailure: launchFailure.kind === "infra" ? launchFailure.reason : failureEvidence.reason } : {}), ...(reducedStage.escalated ? { escalated: reducedStage.escalated } : {}), ...(reducedStage.diagnosis ? { repairDiagnosis: reducedStage.diagnosis } : {}), executionPlan } });
         reducedStore.close();
@@ -9165,7 +9212,7 @@ experiment.command("run")
       routeStore.appendEvent("experiment.recovery.route_changed", { experimentId: id, runId: result.runId, attempts: attempt, ...route });
       const launchFailure = recordLaunchFailure(routeStore, adapter.config, id, "full_validation", { exitCode: result.exitCode ?? null, output: `${result.stderr ?? ""}\n${result.stdout ?? ""}`, durationSeconds: result.durationSeconds });
       const fullFailureEvidence = recordFailureEvidence(routeStore, adapter.config, id, "full_validation", { command: result.command ?? command, exitCode: result.exitCode ?? null, stdout: result.stdout, stderr: result.stderr, durationSeconds: result.durationSeconds, failureClass: result.failureClass });
-      if (launchFailure.kind === "infra" || fullFailureEvidence.kind === "infra" || fullStage.escalated) {
+      if (fullFailureEvidence.kind === "infra" || (fullFailureEvidence.kind !== "resource" && launchFailure.kind === "infra") || fullStage.escalated) {
         routeStore.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: "proposed", ...(launchFailure.kind === "infra" || fullFailureEvidence.kind === "infra" ? { infraFailure: launchFailure.kind === "infra" ? launchFailure.reason : fullFailureEvidence.reason } : {}), ...(fullStage.escalated ? { escalated: fullStage.escalated } : {}), executionPlan } });
         routeStore.close();
         process.exitCode = 75;

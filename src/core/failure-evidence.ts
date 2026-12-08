@@ -8,7 +8,7 @@ import { classifyLaunchFailure, resolveLaunchPolicy, type LaunchPolicy } from ".
  * the run, into the improvement ledger and into the director's next context so
  * the director can tell "could not evaluate" from "evaluated and worse".
  */
-export type FailureKind = "infra" | "idea";
+export type FailureKind = "infra" | "idea" | "resource";
 
 export interface FailureEvidence {
   stage: string;
@@ -52,10 +52,48 @@ export function tailLines(text: string, count = FAILURE_TAIL_LINES): string {
   return tail.length > MAX_TAIL_CHARS ? tail.slice(-MAX_TAIL_CHARS) : tail;
 }
 
+/** systemd-run / kernel / cgroup out-of-memory markers. The wrapper prints its own result lines on stdout. */
+const OOM_MARKERS = /Result:\s*oom-kill|\boom-kill\b|oom_kill|Out of memory: Kill|Memory cgroup out of memory|killed by the OOM killer|The kernel OOM/i;
+
+/** Parse a size such as "6.0G", "512M", "6 GiB", "6G" into bytes. */
+export function parseMemorySize(text: string | undefined): number | undefined {
+  const match = /^\s*([\d.]+)\s*([KMGT]?)(?:i?B)?\s*$/i.exec(text ?? "");
+  if (!match) return undefined;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) return undefined;
+  return value * 1024 ** ({ "": 0, K: 1, M: 2, G: 3, T: 4 } as Record<string, number>)[match[2]!.toUpperCase()]!;
+}
+
+function peakMemory(output: string): string | undefined {
+  const matches = [...output.matchAll(/Memory peak:\s*([\d.]+\s*[KMGT]?i?B?)/gi)];
+  return matches.at(-1)?.[1]?.trim();
+}
+
+/**
+ * The evaluator was killed for using more memory than its cap (systemd-run MemoryMax, cgroup or kernel OOM
+ * kill, or a peak within 90% of the configured cap on a failed run). The patch is at fault, not the
+ * environment and not the idea.
+ */
+export function detectResourceExceeded(outcome: { exitCode: number | null; output: string; memoryHint?: string }): { reason: string; cap?: string } | undefined {
+  if (outcome.exitCode === 0) return undefined;
+  const peak = peakMemory(outcome.output);
+  const capBytes = parseMemorySize(outcome.memoryHint);
+  const peakBytes = parseMemorySize(peak);
+  const maxMatch = /MemoryMax=([\d.]+\s*[KMGT]?i?B?)/i.exec(outcome.output)?.[1]?.trim();
+  const nearCap = capBytes !== undefined && peakBytes !== undefined && peakBytes >= 0.9 * capBytes;
+  const memoryError = capBytes !== undefined && /MemoryError|Cannot allocate memory|Unable to allocate|std::bad_alloc/i.test(outcome.output);
+  if (!OOM_MARKERS.test(outcome.output) && !nearCap && !memoryError) return undefined;
+  const cap = outcome.memoryHint?.trim() || maxMatch || peak;
+  const capText = cap ? `the evaluator memory cap of ${cap}` : "the evaluator memory cap";
+  return { cap, reason: `resource_exceeded: the patch exceeded ${capText}${peak ? ` (memory peak ${peak})` : ""}; reduce memory use or ask for a larger cap` };
+}
+
 /** Executor failure classes that mean the evaluator could not run, not that the idea was worse. */
 export const INFRA_FAILURE_CLASSES = ["cuda_oom", "memory_exhausted", "transient_cloud", "data_missing", "dependency", "timeout", "disk", "sandbox"];
 
-export function classifyEvaluatorFailure(outcome: { exitCode: number | null; output: string; failureClass?: string }, policy: LaunchPolicy = resolveLaunchPolicy(undefined)): { kind: FailureKind; reason: string } {
+export function classifyEvaluatorFailure(outcome: { exitCode: number | null; output: string; failureClass?: string; memoryHint?: string }, policy: LaunchPolicy = resolveLaunchPolicy(undefined)): { kind: FailureKind; reason: string } {
+  const resource = detectResourceExceeded(outcome);
+  if (resource) return { kind: "resource", reason: resource.reason };
   if (outcome.exitCode !== 0 && outcome.failureClass && INFRA_FAILURE_CLASSES.includes(outcome.failureClass)) return { kind: "infra", reason: `evaluator could not run to completion: ${outcome.failureClass}` };
   const launch = classifyLaunchFailure(outcome, policy);
   if (launch.kind === "infra") return { kind: "infra", reason: launch.reason };
@@ -67,9 +105,9 @@ export function classifyEvaluatorFailure(outcome: { exitCode: number | null; out
   return { kind: "idea", reason: `evaluator ran and exited ${outcome.exitCode ?? "by signal"}` };
 }
 
-export function captureFailureEvidence(input: { stage: string; command: string[]; exitCode: number | null; stdout?: string; stderr?: string; durationSeconds?: number; failureClass?: string; policy?: LaunchPolicy; now?: Date }): FailureEvidence {
+export function captureFailureEvidence(input: { stage: string; command: string[]; exitCode: number | null; stdout?: string; stderr?: string; durationSeconds?: number; failureClass?: string; memoryHint?: string; policy?: LaunchPolicy; now?: Date }): FailureEvidence {
   const outputTail = tailLines([input.stderr ?? "", input.stdout ?? ""].filter((part) => part.trim()).join("\n"));
-  const classification = classifyEvaluatorFailure({ exitCode: input.exitCode, output: `${input.stderr ?? ""}\n${input.stdout ?? ""}`, ...(input.failureClass ? { failureClass: input.failureClass } : {}) }, input.policy);
+  const classification = classifyEvaluatorFailure({ exitCode: input.exitCode, output: `${input.stderr ?? ""}\n${input.stdout ?? ""}`, ...(input.failureClass ? { failureClass: input.failureClass } : {}), ...(input.memoryHint ? { memoryHint: input.memoryHint } : {}) }, input.policy);
   return {
     stage: input.stage,
     kind: classification.kind,
@@ -84,19 +122,22 @@ export function captureFailureEvidence(input: { stage: string; command: string[]
 
 /** One-line text for the ledger `reason`: classification, exit code, command and the last output lines. */
 export function failureReason(evidence: FailureEvidence, maxTailLines = 8): string {
-  const label = evidence.kind === "infra" ? "INFRASTRUCTURE failure (idea UNEVALUATED)" : "evaluator failed without a metric (idea UNEVALUATED)";
+  const label = evidence.kind === "infra" ? "INFRASTRUCTURE failure (idea UNEVALUATED)" : evidence.kind === "resource" ? "RESOURCE LIMIT exceeded (idea UNEVALUATED, not refuted)" : "evaluator failed without a metric (idea UNEVALUATED)";
   const tail = tailLines(evidence.outputTail, maxTailLines).replace(/\s*\n\s*/g, " / ");
   return `${evidence.stage} ${label}: ${evidence.reason}; exit ${evidence.exitCode ?? "n/a"}; command: ${evidence.command.join(" ")}${tail ? `; output tail: ${tail}` : ""}`;
 }
 
 export const UNEVALUATED_NOTICE = "UNEVALUATED, not refuted: the evaluator did not produce a metric for this idea, so nothing was learned about it. Do not treat it as a failed direction; infrastructure failures are retried by Evidra and say nothing about the method.";
 
+export const RESOURCE_NOTICE = "UNEVALUATED, not refuted: the patch exceeded the evaluator memory cap (resource_exceeded). The idea was never scored. This is not an infrastructure fault and not a dependency failure: reduce the patch's memory use (smaller batches, streaming, float32, fewer workers) or ask for a larger cap; do not abandon the method.";
+
 /** What the director sees for one failed attempt in its recent-attempts log. */
-export function directorFailureView(evidence: FailureEvidence): { unevaluated: true; failureKind: FailureKind; notice: string; command: string; exitCode: number | null; outputTail: string } {
+export function directorFailureView(evidence: FailureEvidence): { unevaluated: true; failureKind: FailureKind; notice: string; reason?: string; command: string; exitCode: number | null; outputTail: string } {
   return {
     unevaluated: true,
     failureKind: evidence.kind,
-    notice: UNEVALUATED_NOTICE,
+    notice: evidence.kind === "resource" ? RESOURCE_NOTICE : UNEVALUATED_NOTICE,
+    ...(evidence.kind === "resource" ? { reason: evidence.reason } : {}),
     command: evidence.command.join(" "),
     exitCode: evidence.exitCode,
     outputTail: tailLines(evidence.outputTail, 20),
@@ -106,7 +147,7 @@ export function directorFailureView(evidence: FailureEvidence): { unevaluated: t
 export function failureEvidenceFromPayload(value: unknown): FailureEvidence | undefined {
   if (!value || typeof value !== "object") return undefined;
   const payload = value as Partial<FailureEvidence>;
-  if ((payload.kind !== "infra" && payload.kind !== "idea") || !Array.isArray(payload.command) || typeof payload.outputTail !== "string") return undefined;
+  if ((payload.kind !== "infra" && payload.kind !== "idea" && payload.kind !== "resource") || !Array.isArray(payload.command) || typeof payload.outputTail !== "string") return undefined;
   return {
     stage: typeof payload.stage === "string" ? payload.stage : "evaluation",
     kind: payload.kind,

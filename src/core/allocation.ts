@@ -46,7 +46,8 @@ export function allocateNextResearch(input: AllocationInput): ResearchAllocation
     const counts = new Map<string, number>();
     for (const failureClass of failureClasses) counts.set(failureClass, (counts.get(failureClass) ?? 0) + 1);
     const [failureClass, count] = [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))[0];
-    const route = failureClass === "data_missing" ? ["evidence-validation", "Refresh the data contract and audit missing inputs before allocating compute."]
+    const route = failureClass === "resource_exceeded" ? ["recovery", "The patch exceeded the evaluator memory cap. Reduce its memory use (smaller batches, streaming, float32, fewer workers) or ask for a larger cap; this is not a refuted idea and not a dependency or infrastructure failure."]
+      : failureClass === "data_missing" ? ["evidence-validation", "Refresh the data contract and audit missing inputs before allocating compute."]
       : failureClass === "dependency" ? ["recovery", "Repair or provision the dependency in the selected execution image before retrying."]
         : failureClass === "auth" || failureClass === "rate_limit" ? ["recovery", "Repair provider access or route to the configured alternate provider before retrying."]
           : failureClass === "sandbox" ? ["recovery", "Repair the execution sandbox or select an alternate executor before retrying; do not repeat the blocked launcher unchanged."]

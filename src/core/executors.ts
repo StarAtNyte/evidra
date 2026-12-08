@@ -147,7 +147,7 @@ export function classifyProcessFailure(result: ProcessResult, remote = false): R
   if (/nan|inf loss/.test(text)) return "nan_loss";
   if (/timed out|timeout/.test(text)) return "timeout";
   if (/no such file|file not found|missing data/.test(text)) return "data_missing";
-  if (/enoent|eacces|permission denied|module not found|modul enotfound|err_module_not_found|cannot find (?:package|module)|cannot import|no module named|dependency|\b(?:command|executable) not found\b|(?:^|\n)\s*(?:sh|bash|zsh):\s*\d+:\s*[^:\n]+:\s*not found\b/.test(text)) return "dependency";
+  if (/enoent|eacces|permission denied|module not found|modul enotfound|err_module_not_found|cannot find (?:package|module)|cannot import|no module named|\b(?:command|executable) not found\b|(?:^|\n)\s*(?:sh|bash|zsh):\s*\d+:\s*[^:\n]+:\s*not found\b/.test(text)) return "dependency";
   if (/no space left on device|disk quota|enospc|out of disk space/.test(text)) return "disk";
   if (/rate limit|429|usage limit/.test(text)) return "rate_limit";
   if (/auth|unauthorized|forbidden/.test(text)) return "auth";

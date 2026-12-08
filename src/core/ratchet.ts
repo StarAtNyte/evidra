@@ -71,6 +71,8 @@ export interface ExperimentLogEntry {
   kept: boolean;
   /** The evaluator could not run (infrastructure). Says nothing about the idea; never counted as an attempt. */
   infra?: boolean;
+  /** The patch exceeded the evaluator's memory cap: neither infrastructure nor a refuted idea; never counted as an attempt. */
+  resource?: boolean;
   /** No metric was produced, so the idea was not evaluated (not refuted). */
   unevaluated?: boolean;
   /** Why the evaluation failed, with the command, exit code and output tail, for the director. */
@@ -108,7 +110,8 @@ function campaignAttempts(store: SearchStore, metricName: string, since?: string
       // produced a result (screened, completed, rejected) supersedes it.
       const stillFailing = payload.status === "proposed" || payload.status === "failed";
       const evidence = stillFailing ? failures.get(entry.id) : undefined;
-      const infra = stillFailing && (Boolean(payload.infraFailure) || evidence?.kind === "infra");
+      const resource = stillFailing && evidence?.kind === "resource";
+      const infra = stillFailing && !resource && (Boolean(payload.infraFailure) || evidence?.kind === "infra");
       const hypothesis = typeof payload.hypothesisId === "string" ? hypotheses.get(payload.hypothesisId) : undefined;
       const value = typeof payload.runId === "string" ? runs.get(payload.runId)?.metrics?.[metricName] : undefined;
       return {
@@ -119,6 +122,7 @@ function campaignAttempts(store: SearchStore, metricName: string, since?: string
         metric: typeof value === "number" && Number.isFinite(value) ? value : null,
         kept: champions.has(entry.id),
         ...(infra ? { infra: true } : {}),
+        ...(resource ? { resource: true } : {}),
         ...(evidence && typeof value !== "number" ? { unevaluated: true, failure: directorFailureView(evidence) } : {}),
       };
     });
@@ -161,7 +165,7 @@ export function familySummaries(entries: readonly ExperimentLogEntry[], directio
   for (const entry of entries) {
     if (entry.status !== "completed" && entry.status !== "failed") continue;
     // An evaluator that could not run is not an attempt: it must not age or cool down a family.
-    if (entry.infra) continue;
+    if (entry.infra || entry.resource) continue;
     const summary = families.get(entry.family) ?? { family: entry.family, attempts: 0, best: null, attemptsSinceImprovement: 0, young: true };
     summary.attempts += 1;
     const improves = entry.metric !== null && (!summary.best || (direction === "minimize" ? entry.metric < summary.best.metric : entry.metric > summary.best.metric));
@@ -179,7 +183,7 @@ export function familySummaries(entries: readonly ExperimentLogEntry[], directio
 
 /** True when the last EXPLORATION_PERIOD - 1 attempts all went to mature families. */
 export function isExplorationTurn(entries: readonly ExperimentLogEntry[]): boolean {
-  const attempts = entries.filter((entry) => (entry.status === "completed" || entry.status === "failed") && !entry.infra);
+  const attempts = entries.filter((entry) => (entry.status === "completed" || entry.status === "failed") && !entry.infra && !entry.resource);
   const window = EXPLORATION_PERIOD - 1;
   if (attempts.length < window) return false;
   const seen = new Map<string, number>();

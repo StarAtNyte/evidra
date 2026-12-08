@@ -205,3 +205,142 @@ test("a screen that cannot start is recorded as an infrastructure failure with i
     assert.equal(entry.unevaluated, undefined);
   } finally { after.close(); }
 });
+
+// ---- resource_exceeded: the exact shape of the ROGII failure (systemd-run wrapper, MemoryMax, oom-kill) ----
+
+const SYSTEMD_OOM = [
+  "Running as unit: run-p4242-i4243.service",
+  "Finished with result: oom-kill",
+  "Main processes terminated with: code=killed/status=9/KILL",
+  "Service runtime: 14.012s",
+  "CPU time consumed: 31.5s",
+  "Memory peak: 6.0G",
+].join("\n");
+
+const OOM_EVALUATOR = `import json, sys
+if "--reduced" in sys.argv:
+    # What the systemd-run wrapper prints on ITS stdout when the cgroup kills the evaluator.
+    print(${JSON.stringify(SYSTEMD_OOM)})
+    sys.exit(1)
+print(json.dumps({"score": 1.0}))
+`;
+
+test("systemd-run oom-kill output is resource_exceeded, naming the cap, and is neither infra nor an idea failure", () => {
+  const evidence = captureFailureEvidence({ stage: "reduced_validation", command: ["bash", "evidra/run_eval.sh", "reduced"], exitCode: 1, stdout: SYSTEMD_OOM, stderr: "", memoryHint: "6G", failureClass: "memory_exhausted" });
+  assert.equal(evidence.kind, "resource");
+  assert.match(evidence.reason, /resource_exceeded/);
+  assert.match(evidence.reason, /evaluator memory cap of 6G/);
+  assert.match(evidence.reason, /reduce memory use or ask for a larger cap/);
+  assert.match(evidence.outputTail, /Finished with result: oom-kill/);
+  assert.match(evidence.outputTail, /Memory peak: 6\.0G/);
+  const line = failureReason(evidence);
+  assert.match(line, /UNEVALUATED, not refuted/);
+  assert.match(line, /exit 1; command: bash evidra\/run_eval\.sh reduced/);
+  const view = directorFailureView(evidence);
+  assert.equal(view.failureKind, "resource");
+  assert.match(view.notice, /memory cap/);
+  assert.doesNotMatch(view.notice, /infrastructure failures are retried/);
+  // Without a configured cap the cap is read from the wrapper's own output.
+  assert.match(captureFailureEvidence({ stage: "s", command: ["x"], exitCode: 1, stdout: SYSTEMD_OOM }).reason, /memory cap of 6\.0G/);
+});
+
+test("a failed run with a memory peak at the cap is resource_exceeded even without an oom line; a passing run or a low peak is not", () => {
+  const nearCap = classifyEvaluatorFailure({ exitCode: 1, output: "Traceback...\nMemory peak: 5.8G", memoryHint: "6G" });
+  assert.equal(nearCap.kind, "resource");
+  assert.notEqual(classifyEvaluatorFailure({ exitCode: 1, output: "boom\nMemory peak: 1.2G", memoryHint: "6G" }).kind, "resource");
+  assert.notEqual(classifyEvaluatorFailure({ exitCode: 0, output: SYSTEMD_OOM, memoryHint: "6G" }).kind, "resource");
+  assert.equal(classifyEvaluatorFailure({ exitCode: 1, output: "MemoryError", memoryHint: "6G" }).kind, "resource");
+  assert.equal(classifyEvaluatorFailure({ exitCode: 1, output: "MemoryError" }).kind, "infra");
+});
+
+test("resource_exceeded attempts never count toward a family and are marked unevaluated for the director", () => {
+  const evidence = captureFailureEvidence({ stage: "reduced_validation", command: ["bash", "evidra/run_eval.sh", "reduced"], exitCode: 1, stdout: SYSTEMD_OOM, memoryHint: "6G" });
+  const store = fakeStore({
+    experiments: [{ id: "e1", payload: { hypothesisId: "h1", status: "failed" }, createdAt: "2026-01-01T00:00:00Z" }],
+    failures: [{ experimentId: "e1", evidence }],
+  });
+  const log = experimentLog(store, "score").recent;
+  assert.equal(log[0].resource, true);
+  assert.equal(log[0].infra, undefined);
+  assert.equal(log[0].unevaluated, true);
+  assert.equal(log[0].failure.failureKind, "resource");
+  assert.deepEqual(familySummaries(log, "maximize"), []);
+});
+
+function oomWorkspace(t, execution = {}) {
+  const ws = workspace(t, {}, OOM_EVALUATOR);
+  const config = JSON.parse(readFileSync(join(ws.root, "competition.json"), "utf8"));
+  config.execution = { reducedValidationCommand: ["python3", "evaluate.py", "--reduced"], memoryHint: "6G", evaluatorPreflight: false, ...execution };
+  for (const path of ["competition.json", join("competitions", "toy", "competition.json")]) writeFileSync(join(ws.root, path), JSON.stringify(config));
+  return ws;
+}
+
+test("the reduced screen the campaign runs records resource evidence, is not retried or parked, and the ledger reason carries the output", (t) => {
+  const { root, cli, propose } = oomWorkspace(t);
+  const id = propose("big idea", "EV_SUBMISSION=base");
+  const failed = cli("experiment", "run", id, "--reduced-only");
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /RESOURCE LIMIT exceeded/);
+  assert.match(failed.stderr, /evaluator memory cap of 6G/);
+  const store = new ResearchStore(join(root, ".sota", "database.sqlite"));
+  try {
+    const events = store.eventsByType("experiment.evaluator.failure");
+    assert.equal(events.length, 1);
+    const event = events[0].payload;
+    assert.equal(event.kind, "resource");
+    assert.equal(event.evidence.exitCode, 1);
+    assert.deepEqual(event.evidence.command, ["python3", "evaluate.py", "--reduced"]);
+    assert.match(event.evidence.outputTail, /Finished with result: oom-kill/);
+    assert.match(event.evidence.outputTail, /Memory peak: 6\.0G/);
+    assert.equal(store.experiments().find((entry) => entry.id === id).payload.status, "failed");
+    assert.equal(store.eventsByType("experiment.infra.retry").length, 0);
+    assert.equal(store.eventsByType("experiment.launch.failure").length, 0);
+    const entry = experimentLog(store, "score").recent.find((item) => item.experimentId === id);
+    assert.equal(entry.resource, true);
+    assert.equal(entry.infra, undefined);
+    assert.equal(entry.failure.failureKind, "resource");
+  } finally { store.close(); }
+});
+
+test("scout run: an oom-killed screen ends with resource_exceeded evidence in the scout ledger, the improvement ledger and no tried-class count", (t) => {
+  const { root, cli } = oomWorkspace(t);
+  const variants = join(root, "variants.json");
+  writeFileSync(variants, JSON.stringify([{ title: "Embedding retrieval", family: "pretrained embedding retrieval", env: { EV_SUBMISSION: "base" } }]));
+  const run = cli("scout", "run", variants, "--screen-only", "--width", "2", "--parallel", "1");
+  const output = run.stdout + run.stderr;
+  assert.match(output, /RESOURCE LIMIT exceeded/);
+  assert.match(output, /evaluator memory cap of 6G/);
+  assert.doesNotMatch(output, /screen failed or reported no metric/);
+  const store = new ResearchStore(join(root, ".sota", "database.sqlite"));
+  try {
+    const failure = store.eventsByType("experiment.evaluator.failure");
+    assert.ok(failure.length >= 1);
+    assert.equal(failure.at(-1).payload.kind, "resource");
+    const recorded = store.eventsByType("research.scout.recorded").find((event) => event.payload.stage === "screen").payload;
+    assert.equal(recorded.valid, false);
+    assert.equal(recorded.resource, true);
+    assert.equal(recorded.unevaluated, true);
+    assert.equal(recorded.infra, undefined);
+    assert.match(recorded.reason, /resource_exceeded/);
+    assert.match(recorded.reason, /Memory peak: 6\.0G/);
+    assert.deepEqual(summarizeScoutLedger(scoutLedgerFromEvents(store.eventsByType("research.scout.recorded")), { cooldown: 1 }), []);
+  } finally { store.close(); }
+  const ledger = readFileSync(join(root, ".sota", "IMPROVEMENTS.md"), "utf8");
+  assert.match(ledger, /resource_exceeded/);
+  assert.match(ledger, /Memory peak/);
+});
+
+test("a failing smoke stage records evidence with the command and the output tail", (t) => {
+  const { root, cli, propose } = oomWorkspace(t, { smokeCommand: ["python3", "-c", "import sys; sys.stderr.write('Traceback\\nModuleNotFoundError: No module named \"zarr\"\\n'); sys.exit(1)"] });
+  const id = propose("smoke idea", "EV_SUBMISSION=base");
+  const failed = cli("experiment", "run", id, "--reduced-only");
+  assert.notEqual(failed.status, 0);
+  const store = new ResearchStore(join(root, ".sota", "database.sqlite"));
+  try {
+    const events = store.eventsByType("experiment.evaluator.failure");
+    assert.equal(events.length, 1);
+    assert.equal(events[0].payload.stage, "smoke");
+    assert.match(events[0].payload.evidence.outputTail, /No module named "zarr"/);
+    assert.equal(events[0].payload.evidence.command[0], "python3");
+  } finally { store.close(); }
+});
