@@ -228,3 +228,25 @@ Two weaknesses of Evidra this exposed, both still open:
 
 The record constructions (≈1.50266) use 262,144 steps and long dedicated optimization runs.
 One-minute single-core evaluations are not the right budget for this problem.
+
+**After both fixes** (protected fresh lineages; micro-gains no longer count as progress), 11 more
+attempts for $2.92 (total $5.84), stopped at attempt 55:
+- The stall detector fired and the router started using **Opus**.
+- **Two fresh-basin attempts in a row became champion,** the first real movement since attempt 7:
+  - p0054 (Opus): a 40-second batched multistart at N=208, then upsampling and polish → 1.51134.
+  - p0055 (Haiku, refining that idea): a shorter multistart, then upsampling 208 → 416 → 832
+    with an augmented Lagrangian → **1.510378**.
+- The bound was checked by direct convolution, without FFT: 1.5103782624704598, with 832 steps
+  (`autocorr_p0055_heights.b64`).
+
+| | upper bound on C1 |
+|---|---|
+| Matolcsi–Vinuesa 2010 | 1.50992 |
+| **Evidra p0055** (832 steps, $5.84) | **1.510378** |
+| AlphaEvolve 2025 | 1.5053 |
+| best known (late 2026) | ≈1.50266 |
+
+**Verdict:** the fixes worked as designed. A fresh basin beat 30 generations of polishing, and the
+bound fell by 0.0034. But 1.5104 is still short of the 2010 bound, let alone current records.
+The construction is small (832 steps against the record's 262,144), and the campaign stopped
+while still improving.
