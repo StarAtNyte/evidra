@@ -8,7 +8,7 @@ import { loadCards, nextCard } from "./literature.js";
 import { buildPrompt, codeBlock, fmt } from "./prompt.js";
 import { pickModel, recordOutcome } from "./router.js";
 import { migrate, nearest, plan } from "./search.js";
-import { better, pairedBootstrap } from "./stats.js";
+import { better, pairedBootstrap, rng } from "./stats.js";
 import { programById, readSteer, type Workspace } from "./store.js";
 import type { EvalResult, Program, State, Strategy } from "./types.js";
 
@@ -126,14 +126,16 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   const role = p.mode === "baseline" ? "refine" : p.mode;
   const route = pickModel(state, agentConfig, role, iteration);
   const startFiles = ws.readProgram(p.parent.id);
-  const carryIn = state.strategy === "independent" ? {} : ws.readCarry(p.parent.id);
+  // Some explore attempts start without the carried state, so the search can leave the incumbent's basin.
+  const fresh = !!task.carry?.length && p.mode === "explore" && rng(iteration * 104729 + 17)() < (config.freshExplore ?? 0.5);
+  const carryIn = state.strategy === "independent" || fresh ? {} : ws.readCarry(p.parent.id);
   const cards = state.strategy === "independent" ? [] : loadCards(ws);
   // Explore attempts test the director's open hypotheses first, then literature cards.
   const hypothesis = p.mode === "explore" ? nextHypothesis(state) : undefined;
   const card = p.mode === "explore" && !hypothesis ? nextCard(cards, state.cardUsage ?? {}) : undefined;
   if (card) (state.cardUsage ??= {})[card.name] = (state.cardUsage[card.name] ?? 0) + 1;
   const steering = state.strategy === "independent" ? [] : readSteer(ws).map((note) => note.text);
-  const prompt = buildPrompt(task, state, p, (id) => ws.readProgram(id), { cards, card, hypothesis, steering });
+  const prompt = buildPrompt(task, state, p, (id) => ws.readProgram(id), { cards, card, hypothesis, steering, fresh });
   const programId = uniqueId(state, iteration);
   p.parent.children++;
   if (p.second) p.second.children++;
@@ -145,7 +147,7 @@ async function attempt(ws: Workspace, state: State, iteration: number): Promise<
   const program: Program = {
     id: programId, iteration, parent: p.parent.id, second: p.second?.id, island: p.island, mode: p.mode,
     model: route.model, routed: route.reason,
-    family: outcome.family, idea: outcome.idea, card: card?.name, hypothesis: hypothesis?.id, delta: outcome.delta, lesson: outcome.lesson,
+    family: outcome.family, idea: outcome.idea, card: card?.name, hypothesis: hypothesis?.id, fresh: fresh || undefined, delta: outcome.delta, lesson: outcome.lesson,
     status: "ok", verdict: "", champion: false, children: 0, costUsd: outcome.costUsd, agentMs: Date.now() - agentStart,
     createdAt: new Date().toISOString(),
   };

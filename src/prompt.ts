@@ -17,10 +17,12 @@ export interface PromptExtras {
   /** Director hypothesis this attempt must test. */
   hypothesis?: Hypothesis;
   steering?: string[];
+  /** This attempt gets no carried state (a fresh-basin attempt). */
+  fresh?: boolean;
 }
 
 export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProgram: (id: string) => Record<string, string>, extras: PromptExtras = {}): string {
-  const { cards = [], card, hypothesis, steering = [] } = extras;
+  const { cards = [], card, hypothesis, steering = [], fresh = false } = extras;
   const maximize = task.direction === "maximize";
   const out: string[] = [];
   out.push(`# Task: ${task.name}`, "", task.goal.trim(), "");
@@ -44,7 +46,9 @@ export function buildPrompt(task: TaskConfig, state: State, plan: Plan, readProg
 
   out.push(`## Parent program ${plan.parent.id} (score ${fmt(plan.parent.score)}, family ${plan.parent.family})`);
   out.push("Its files are already in the current directory; edit them in place.");
-  if (task.carry?.length) {
+  if (task.carry?.length && fresh) {
+    out.push(`**Fresh-basin attempt.** The carried state (${task.carry.map((f) => `\`${f}\``).join(", ")}) is deliberately NOT provided this time: the lineage so far has been polishing one solution, and this attempt must find a different region of the search space (a different initialization, structure or construction), not re-derive the incumbent. Your program should still write its result to the same file(s), so that later attempts can continue from your solution if it is promising.`);
+  } else if (task.carry?.length) {
     out.push(`State carried between generations: ${task.carry.map((f) => `\`${f}\``).join(", ")}. When your program is evaluated, the parent's copy is present in its working directory. Warm-starting from it is allowed and encouraged (compute accumulates across generations), and your program should write its improved state back to the same file(s). The evaluator re-validates every output, so a carried state never counts unless it is valid. The parent's copy is in this directory for you to inspect.`);
   }
   const siblings = state.programs.filter((q) => q.parent === plan.parent.id || q.second === plan.parent.id);

@@ -98,6 +98,12 @@ children's evaluations. Compute then accumulates across generations instead of e
 generation restarting cold, which is the difference between a plateau and the best-known
 result on circle packing. The evaluator still validates every output.
 
+Carry-over also has a cost: every attempt polishes the incumbent's basin. On the
+autocorrelation problem that left the search stuck at 1.5138. So by default half of the explore
+attempts (`search.freshExplore`, 0.5) start *without* the carried state and are asked for a
+different region. A valid fresh solution joins the archive, where refine attempts can continue
+its lineage.
+
 ## Resource limits
 
 `"limits": {"threads": 2, "memoryMb": 4096, "nice": 10, "maxLoadPerCore": 1.25}` are the

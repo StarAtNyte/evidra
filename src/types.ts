@@ -68,6 +68,9 @@ export interface SearchConfig {
   /** Allowed holdout regression relative to the champion's holdout score (absolute). */
   holdoutTolerance?: number;
   inspirations?: number;
+  /** For tasks with carry: share of explore attempts that start without the carried state, so the
+   *  search can leave the incumbent's basin. Default 0.5. */
+  freshExplore?: number;
   /** Run the research director every this many attempts (evolve only; 0 disables). Default 8. */
   directorEvery?: number;
 }
@@ -90,6 +93,8 @@ export interface Program {
   idea: string;
   /** Literature card this attempt was asked to apply. */
   card?: string;
+  /** Explore attempt that started without the parent's carried state. */
+  fresh?: boolean;
   /** Director hypothesis this attempt tested. */
   hypothesis?: string;
   /** Short description of what changed relative to the parent. */
