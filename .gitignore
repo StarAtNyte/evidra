@@ -1,31 +1,7 @@
 node_modules/
 dist/
-vendor/claude-paint/target/
-.sota/
-.venv/
-**/.venv/
-**/.git/
+.evidra/
 __pycache__/
+.venv/
 .env
 *.log
-
-# Competition-generated data and local credentials
-**/data/
-**/cache/
-**/artifacts/
-**/outputs/
-**/.cache/
-*.sqlite
-*.sqlite-*
-
-# Reports are durable run outputs, not source changes. Keep them locally for
-# inspection without making every autonomous campaign dirty the checkout.
-reports/*.md
-reports/*.jsonl
-.vercel
-
-# local data and stray clones
-competitions/whestbench/starterkit/.whest-data/
-/Raven/
-/claude-paint/
-/snapshots/

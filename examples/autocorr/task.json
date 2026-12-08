@@ -1,0 +1,52 @@
+{
+  "name": "autocorrelation-c1",
+  "goal": "Minimize the upper bound on the first autocorrelation constant C1 given by a nonnegative step function: 2N*max(h conv h)/(sum h)^2. The program outputs step heights; numerical optimization inside construct() is expected. See README.md.",
+  "files": [
+    "construct.py"
+  ],
+  "carry": [
+    "heights.b64"
+  ],
+  "context": [
+    "README.md"
+  ],
+  "evaluate": "python3 evaluate.py",
+  "direction": "minimize",
+  "timeoutSec": 300,
+  "references": {
+    "Matolcsi-Vinuesa 2010": 1.50992,
+    "AlphaEvolve 2025": 1.5053,
+    "best known (late 2026)": 1.502665
+  },
+  "strategy": "evolve",
+  "agent": {
+    "kind": "claude",
+    "models": [
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5",
+      "claude-opus-5-5"
+    ],
+    "timeoutSec": 900,
+    "effort": "medium",
+    "allowShell": true
+  },
+  "search": {
+    "islands": 2,
+    "migrateEvery": 6,
+    "mix": {
+      "refine": 0.35,
+      "explore": 0.5,
+      "crossover": 0.15
+    }
+  },
+  "literature": {
+    "queries": [
+      "first autocorrelation inequality upper bound step function",
+      "autoconvolution supremum Sidon constant"
+    ]
+  },
+  "limits": {
+    "threads": 1,
+    "memoryMb": 2048
+  }
+}

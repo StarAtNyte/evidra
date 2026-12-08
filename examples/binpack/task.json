@@ -1,0 +1,14 @@
+{
+  "name": "online-bin-packing-weibull",
+  "goal": "Design a priority function for online bin packing that uses fewer bins than best fit on Weibull-distributed items. See README.md for the exact setting.",
+  "files": ["heuristic.py"],
+  "context": ["README.md"],
+  "evaluate": "python3 evaluate.py --split train",
+  "holdout": "python3 evaluate.py --split holdout",
+  "direction": "minimize",
+  "timeoutSec": 120,
+  "strategy": "evolve",
+  "agent": { "kind": "claude", "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], "timeoutSec": 600, "effort": "medium" },
+  "search": { "islands": 2, "migrateEvery": 6, "confidence": 0.9 },
+  "literature": { "queries": ["online bin packing heuristic", "FunSearch bin packing priority function"] }
+}
