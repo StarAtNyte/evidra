@@ -209,3 +209,22 @@ the constant function (2.0) and took 24 attempts for $1.60.
   were still untested when the budget ran out. Carry-over is right for polishing (it reached
   the circle-packing optima) but wrong for this landscape. The good constructions here are
   highly irregular, and they come from many independent long runs.
+
+**Continuation with fresh-basin explore attempts** (20 more attempts, $1.32, total $2.92). This
+added `search.freshExplore`, where half of the explore attempts start without the carried state.
+It **did not help**:
+- Seven fresh attempts reached 1.5169–1.5779 within one 90-second evaluation each. All were worse
+  than the incumbent, which had accumulated about 30 evaluations of polishing.
+- Rank-weighted parent sampling then never picked a fresh lineage to continue.
+- The incumbent moved from 1.513809 to 1.5138085.
+
+Two weaknesses of Evidra this exposed, both still open:
+1. **New lineages get no protected time.** A fresh basin is judged against an incumbent with 30×
+   more compute behind it. It would need a few guaranteed refine steps (an age- or
+   compute-matched comparison, as in age-layered population search) before competing.
+2. **Tiny gains hide a stall.** Gains of 1e-9 count as new champions, so the router's stall
+   detector never fires and everything stays on the cheapest model. Champions need a minimum
+   meaningful improvement.
+
+The record constructions (≈1.50266) use 262,144 steps and long dedicated optimization runs.
+One-minute single-core evaluations are not the right budget for this problem.
