@@ -1198,6 +1198,30 @@ The manifest is intentionally small. Dataset manifests, split registries, metric
 
 `execution.memoryHint` (for example `"6G"`) states the evaluator wrapper's memory cap (the systemd-run `MemoryMax`). It is shown to the director, and an evaluator killed above it (`Finished with result: oom-kill`, `Memory peak` at the cap) is recorded as `resource_exceeded`: an `experiment.evaluator.failure` event with kind `resource`, UNEVALUATED in the ledger and the director context, never retried as infrastructure, never a refuted idea or a dependency failure. Every failed stage (smoke, reduced, full) and, as a fallback, every non-zero `experiment run` records its command, exit code and last 40 output lines.
 
+### Long training experiments
+
+Ideas that transfer on real challenges are often trained models (a fine-tuned subgroup specialist, 60-150 minutes on one GPU). Declare how to train in `execution` and let the director mark such ideas with `needsTraining: true` (by hand: `evidra hypothesis --needs-training ...`):
+
+```json
+"execution": {
+  "trainCommand": ["bash", "scripts/train.sh"],
+  "trainTimeoutMinutes": 150,
+  "trainResources": { "gpu": true, "memory": "24G" },
+  "trainCheckpointDir": "runs/train",
+  "trainOutputFile": "final.pt",
+  "trainOutputEnv": "EV_WEIGHTS",
+  "trainMaxResumes": 6
+}
+```
+
+- **Detached and resumable.** `experiment run` submits the job (once) and exits with code 76 and experiment status `training`; this is not a failure and the campaign cycle does not block on it. The job runs in the experiment worktree as a `systemd-run --user` transient unit when available (`MemoryMax` from `trainResources.memory`, survives a daemon restart), otherwise as a detached session. State lives in `.sota/training/<experimentId>/` (`state.json`, `train.log`, `heartbeat`, `pid`, `exit.code`, `run.sh`), nothing in the controller process.
+- **Resume contract.** The command gets `EVIDRA_TRAIN_CHECKPOINT_DIR` (`<trainCheckpointDir>/<experimentId>`, outside the pruned worktree; `{checkpointDir}` and `{experimentId}` are also substituted in the argv), `EVIDRA_TRAIN_RESUME` (`1` on every start after the first), `EVIDRA_TRAIN_ATTEMPT` and `EVIDRA_TRAIN_PROGRESS` (optionally write `{"fraction":0.4,"step":"3/10"}` there for a real ETA). A job that vanishes (reboot, kill, SIGTERM at shutdown) is restarted with the same command, up to `trainMaxResumes` times, within the single `trainTimeoutMinutes` budget; the command must continue from its checkpoint. Exit 0 plus `trainOutputFile` present means success.
+- **GPU serialization.** Jobs with `trainResources.gpu` (default true) hold one lock (`.sota/training/gpu.lock`), so two training jobs never overlap, the rest stay `queued`; stale locks of dead jobs are taken over. CPU-only jobs, reduced screens and other evaluations are not blocked.
+- **Collect and evaluate.** Every cycle advances the jobs (start queued, resume vanished, detect finished). When one finishes, that cycle runs the normal `experiment run` for it (reduced screen, promotion gate, full evaluation, ratchet) with `trainOutputEnv` (default `EV_WEIGHTS`) set to the checkpoint dir, or `dir/trainOutputFile`, in every stage. Replications reuse the parent's trained output.
+- **Failures.** A failed job (non-zero exit, no output file, timeout, memory kill, lost too often) is recorded as an `experiment.evaluator.failure` with stage `train`, the exit code and the last 40 log lines. Kind `training` (or `resource` for an out-of-memory kill) is UNEVALUATED, not refuted, and is never an evaluator infrastructure failure.
+- **Director.** The context lists `trainingInFlight` jobs with elapsed minutes, ETA (from progress, else the remaining budget as an upper bound) and GPU-queue state; the rules explain `needsTraining` and the resume contract.
+- **Operate.** `evidra training list|advance|log <id>|cancel <id>`. Pre-flight does not run the train command; keep `smokeCommand` cheap and make it exercise the training code path briefly. TUI runs (`src/ui/app.tsx`) do not train; use the CLI campaign.
+
 ### Evaluator failures and pre-flight
 
 - **Pre-flight.** Before the first experiment of a campaign, and again after any change to `competition.json`, Evidra creates a throwaway worktree from the champion and runs EVERY declared command a cycle can run, through the same stage runner, environment, links and metric parsing the real stage uses: `execution.smokeCommand`, `execution.reducedValidationCommand`, `evaluator.command` (only when there is no reduced command, or `execution.preflightFull` is true, because it can be slow) and `evaluator.holdoutCommand`. Each must exit 0 and print a finite primary metric (a smoke command that prints no score line fails with `Missing finite declared metric`). The report lists ok/fail, seconds and metric per command; results are cached per (competition.json hash, command). If any command fails, the campaign pauses at cycle start with all failures listed together, each with command, exit code and last output lines, before any director cycle is spent. Run it by hand with `evidra launch evaluator-preflight`. Set `execution.evaluatorPreflight: false` to disable it.

@@ -50,6 +50,12 @@ verified the rest.)
   main checkout into every worktree. Without it an evaluator that needs ignored files fails in the isolated worktree.
 - `execution.evaluatorPreflight` (default true) and `execution.preflightFull` (default false; also pre-flight the full
   `evaluator.command` when a reduced command exists): see "Pre-flight and evaluator failures" below.
+- Trained models (60-150 min fine-tunes): `execution.trainCommand`, `trainTimeoutMinutes` (default 180), `trainResources`
+  (`{gpu, memory}`), `trainCheckpointDir`, `trainOutputFile`, `trainOutputEnv` (default `EV_WEIGHTS`, handed to the
+  reduced and full evaluator), `trainMaxResumes`. The director marks such ideas `needsTraining: true`; Evidra trains
+  them as a detached, resumable, GPU-serialized background job (survives restarts and reboots; the train command must
+  resume from `EVIDRA_TRAIN_CHECKPOINT_DIR` when `EVIDRA_TRAIN_RESUME=1`) and evaluates them in a later cycle. See
+  README, "Long training experiments". `evidra training list` shows jobs.
 - Also available: `maxParallelExperiments`, `smokeCommand`, `verificationCommand(s)`, `requiredArtifacts`.
 
 ## Launch

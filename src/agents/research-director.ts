@@ -244,7 +244,7 @@ const RESEARCH_DESIGN_OUTPUT_SCHEMA = {
 const RESEARCH_HYPOTHESIS_OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["title", "formulationFamily", "theoryCard", "architectureChange", "outcomeType", "implementationMode", "experimentEnvironment", "expectedOutcome", "mechanism", "assumptions", "evidence", "evidenceSourceIds", "parentHypothesisIds", "sourceAdaptation", "implementationSource", "implementationArtifacts", "verificationCommands", "proposedChange", "falsificationTest", "expectedMetricDelta", "computeCostGpuHours", "implementationRisk", "leakageRisk", "dependencies", "ablationFactors"],
+  required: ["title", "formulationFamily", "theoryCard", "architectureChange", "outcomeType", "implementationMode", "experimentEnvironment", "expectedOutcome", "mechanism", "assumptions", "evidence", "evidenceSourceIds", "parentHypothesisIds", "sourceAdaptation", "implementationSource", "implementationArtifacts", "verificationCommands", "proposedChange", "falsificationTest", "expectedMetricDelta", "computeCostGpuHours", "needsTraining", "implementationRisk", "leakageRisk", "dependencies", "ablationFactors"],
   properties: {
     title: { type: "string" },
     formulationFamily: { type: "string" },
@@ -307,6 +307,7 @@ const RESEARCH_HYPOTHESIS_OUTPUT_SCHEMA = {
       properties: { low: { type: "number" }, median: { type: "number" }, high: { type: "number" } },
     },
     computeCostGpuHours: { type: "number", minimum: 0 },
+    needsTraining: { type: "boolean" },
     implementationRisk: { type: "string", enum: ["low", "medium", "high"] },
     leakageRisk: { type: "string", enum: ["low", "medium", "high"] },
     dependencies: { type: "array", items: { type: "string" } },
@@ -439,6 +440,7 @@ export async function runResearchDirector(
     "falsificationTest": "what result would disprove it",
     "expectedMetricDelta": {"low": 0, "median": 0, "high": 0},
     "computeCostGpuHours": 0,
+    "needsTraining": false,
     "implementationRisk": "low|medium|high",
     "leakageRisk": "low|medium|high",
     "dependencies": ["baseline or experiment ids"],
@@ -458,6 +460,7 @@ How to work. The goal is the best result on the declared evaluator. A run is che
 - When scout is present in context, this is a scout round: follow scout.instruction. Propose scout.width hypotheses from different technique classes (prefer scout.untriedClasses), each a complete method rather than a knob change of the champion; Evidra screens them all on the reduced evaluator, promotes only the best screens, and rejects classes in scout.coolingDown.
 - When competition.execution.memoryHint (or evaluatorMemoryCap) is present, the evaluator is killed above that memory. Keep a patch's peak memory well under it (stream or batch data, use float32, avoid loading every sample at once). A failure with failureKind resource means the patch exceeded the cap: it is UNEVALUATED, not a refuted idea, not a dependency failure and not an infrastructure fault. Re-propose the idea with lower memory use, or ask for a larger cap.
 - experimentLog entries with unevaluated: true never produced a metric. They are UNEVALUATED, not refuted: do not record them as failed directions, do not put their family on cooldown, and read failure.outputTail, failure.command and failure.exitCode for the real cause before explaining the failure. When evaluatorFailures is present and failureKind is infra, the evaluator could not run; Evidra re-checks the pre-flight and retries once itself. Never answer with an empty hypothesis list or only inspect because of it: keep proposing new, concrete hypotheses (you may re-propose an unevaluated idea) and quote the stderr evidence rather than guessing at a dependency problem.
+- Trained models. Set needsTraining: true on a hypothesis whose value comes from a trained model (a fine-tuned subgroup specialist, a new head, a distilled model) when competition.execution.trainCommand is present. Evidra then runs the competition's train command in the experiment worktree as a detached, resumable background job (60-150 minutes is normal, one GPU job at a time, checkpointed, survives restarts and reboots), the cycle does NOT wait for it, and when it finishes a later cycle runs the normal reduced screen and full evaluation with the trained output passed to the evaluator through the environment variable named in competition.execution.trainOutputEnv. So the patch must make the train command train what the idea describes (training script, config, subgroup selection) and make the evaluator command load the trained output from that variable; keep the evaluator itself unchanged. The train command must write checkpoints into the directory in EVIDRA_TRAIN_CHECKPOINT_DIR and, when EVIDRA_TRAIN_RESUME=1, continue from the latest checkpoint there; a patch that cannot resume is wasted by every reboot. Stay inside trainTimeoutMinutes and trainResources (memory, GPU). Use needsTraining only for ideas that need weights, never for knob changes a code-only run can test. When trainingInFlight is present, those jobs are already running: do not re-propose them, expect their results in a later cycle, and keep proposing CPU-only experiments meanwhile (at most one new training idea per cycle while a GPU job is queued). A failure with failureKind training means the model never finished training: it is UNEVALUATED, not refuted; read failure.outputTail and fix the train code or reduce its cost.
 - When lossAnalysis is present, ground hypotheses in it: gapTable says which segments carry recoverable loss, routing/oracle say whether existing runs are complementary (learned routing, per-segment selection, stacking), noiseFloor says how small a change the evaluator can resolve, and dataHypotheses are measured starting points with bound tests. Target the largest recoverable gap; an expectedMetricDelta below noiseFloor.minimumDetectableAggregateChange is not worth a run. Use the data to tune models: per-segment hyperparameter selection and calibration must be cross-fitted (choose on one fold, score on another).
 - All else equal, simpler is better: a small gain that adds heavy complexity is worth less than the same gain from deleting code.
 - Failed directions in research memory are negative evidence; do not repeat one unchanged.

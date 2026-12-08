@@ -57,6 +57,7 @@ import { persistExecutionStageResult } from "./core/stage-executor.js";
 import { availableResearchTools, executeResearchTool } from "./core/tools.js";
 import { externalToolStatus, loadExternalResearchTools, recordExternalToolHealth, setExternalToolStatus } from "./core/external-tools.js";
 import { projectVerifiedSubtaskState } from "./core/subtask-state.js";
+import { advanceTraining, buildTrainingSpec, cancelTraining, listTraining, readTraining, submitTraining, trainingBriefs, trainingElapsedSeconds, trainingFailureEvidence, trainingLogTail } from "./core/training.js";
 import { classifyProcessFailure, executorFor, mergeEvaluatorResult, parseMetricOutput, prepareExperimentEnvironment, prepareWorkerHome, safeWorkerEnvironment, sessionBusEnvironment, validateRunMetrics } from "./core/executors.js";
 import { rankFinalCandidates, runCampaignFinalize, type FinalCandidate } from "./core/finalize.js";
 import { packEvidence } from "./core/evidence-pack.js";
@@ -390,6 +391,36 @@ function experimentCommandFor(adapter: ReturnType<typeof activeCompetition>, hyp
   const hypothesis = hypothesisPayload as { outcomeType?: string; verificationCommands?: string[][] } | undefined;
   if (adapter.id === "local-research" && hypothesis?.outcomeType !== "metric" && hypothesis?.verificationCommands?.length) return hypothesis.verificationCommands[0];
   return commandForCandidate(adapter.experimentCommand(), hypothesisPayload);
+}
+
+/** Exit code of `experiment run` when the experiment is waiting for its training job. Not a failure. */
+const TRAINING_DEFERRED_EXIT = 76;
+
+function noteTrainingDeferred(experimentId: string, cycle: number): void {
+  const deferredStore = new ResearchStore(statePath);
+  deferredStore.appendEvent("experiment.autonomous.training_deferred", { experimentId, cycle, note: "waiting for its training job; the campaign continues and a later cycle evaluates it" });
+  deferredStore.close();
+  console.log(`Autonomous experiment ${experimentId} is training in the background; the cycle continues without it.`);
+}
+
+/** In-flight training jobs for the director's context (elapsed time, ETA), or undefined when there are none. */
+function trainingContext(): Record<string, unknown> | undefined {
+  advanceTraining(root);
+  const jobs = trainingBriefs(root);
+  if (!jobs.length) return undefined;
+  const store = new ResearchStore(statePath);
+  try {
+    const experiments = store.experiments();
+    const withIdea = jobs.map((job) => {
+      const payload = experiments.find((entry) => entry.id === job.experimentId)?.payload as { hypothesisId?: string } | undefined;
+      const hypothesis = payload?.hypothesisId ? store.hypotheses().find((entry) => entry.id === payload.hypothesisId)?.payload as { title?: string } | undefined : undefined;
+      return { ...job, ...(hypothesis?.title ? { idea: hypothesis.title } : {}) };
+    });
+    return {
+      instruction: "These trained-model experiments are running in the background (one GPU job at a time; the rest wait). Do not re-propose them. Evidra evaluates each on the reduced and full evaluator when its training finishes, in a later cycle. Keep proposing other ideas, including CPU-only ones, in the meantime. etaMinutes is an upper bound (remaining budget) unless the job reports progress.",
+      jobs: withIdea,
+    };
+  } finally { store.close(); }
 }
 
 async function runCampaignExperiment(rootPath: string, experimentId: string, stage: "all" | "reduced" | "full-after-screen" = "all", timeoutMs = 7 * 24 * 60 * 60_000): Promise<{ exitCode: number; stdout: string; stderr: string }> {
@@ -3386,8 +3417,9 @@ program.command("hypothesis")
   .option("--paired-reference <path>", "unit-score file the screen and ratchet should pair against (e.g. the parent's), instead of the champion")
   .option("--depends-on <paths...>", "artifacts this candidate needs; each must carry the readiness marker (path or path:markerFile)")
   .option("--mode <mode>", "modify or verify", "modify")
+  .option("--needs-training", "the idea is a trained model: run execution.trainCommand (detached, resumable) before evaluating it")
   .option("--theory-card <file>", "theory card JSON (see evidra theory check); rejected cards are not recorded")
-  .action((options: { title: string; family?: string; mechanism?: string; env?: string[]; dependsOn?: string[]; pairedReference?: string; mode: string; theoryCard?: string }) => {
+  .action((options: { title: string; family?: string; mechanism?: string; env?: string[]; dependsOn?: string[]; pairedReference?: string; mode: string; needsTraining?: boolean; theoryCard?: string }) => {
     let theoryCard: unknown;
     if (options.theoryCard) {
       theoryCard = loadCardFile(resolve(options.theoryCard));
@@ -3401,7 +3433,7 @@ program.command("hypothesis")
     const env = (options.env ?? []).map((assignment) => { const index = assignment.indexOf("="); if (index < 1) throw new Error(`--env expects NAME=value, got ${assignment}`); return { name: assignment.slice(0, index), value: assignment.slice(index + 1) }; });
     const id = `hyp_${Date.now()}_${options.title.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 32)}`;
     const store = new ResearchStore(statePath);
-    store.saveHypothesis({ id, payload: { id, title: options.title, formulationFamily: options.family ?? options.title, mechanism: options.mechanism ?? "", outcomeType: "metric", implementationMode: options.mode === "verify" ? "verify" : "modify", proposedChange: env.map((entry) => `${entry.name}=${entry.value}`).join(" ") || options.title, falsificationTest: "paired ratchet does not keep it", expectedMetricDelta: { low: 0, median: 0, high: 0 }, experimentEnvironment: env, ...(dependsOn.length ? { dependsOn } : {}), ...(options.pairedReference ? { pairedReference: options.pairedReference } : {}), ...(theoryCard !== undefined ? { theoryCard } : {}) } });
+    store.saveHypothesis({ id, payload: { id, title: options.title, formulationFamily: options.family ?? options.title, mechanism: options.mechanism ?? "", outcomeType: "metric", implementationMode: options.mode === "verify" ? "verify" : "modify", proposedChange: env.map((entry) => `${entry.name}=${entry.value}`).join(" ") || options.title, falsificationTest: "paired ratchet does not keep it", expectedMetricDelta: { low: 0, median: 0, high: 0 }, experimentEnvironment: env, ...(options.needsTraining ? { needsTraining: true } : {}), ...(dependsOn.length ? { dependsOn } : {}), ...(options.pairedReference ? { pairedReference: options.pairedReference } : {}), ...(theoryCard !== undefined ? { theoryCard } : {}) } });
     store.close();
     console.log(`${id}  [${classifyTechnique({ family: options.family ?? options.title, title: options.title })}]\nNext: evidra experiment propose ${id} && evidra experiment run <experiment id>`);
   });
@@ -6920,6 +6952,7 @@ research
           const directorScoutPolicy = campaignScoutPolicy(verifiedStateStore, adapter.config, options.scout);
           const scoutContext = directorScoutPolicy.enabled ? scoutBrief(campaignScoutLedger(verifiedStateStore, adapter.config.metric), directorScoutPolicy) : null;
           const priorContext = priorBrief(priorResultRecords(verifiedStateStore));
+          const directorTraining = trainingContext();
           const failureContext = evaluatorFailureContext(verifiedStateStore, experimentHistory.experimentLog, adapter.config.execution?.memoryHint, adapter.config.compliance);
           const lossAnalysis = campaignLossAnalysis(verifiedStateStore, adapter.config, experimentHistory.champion?.experimentId);
           if (lossAnalysis && "brief" in lossAnalysis) ideationAnalysis.set(stateDirectory, analysisNumbersFromBrief(lossAnalysis.brief));
@@ -6930,7 +6963,7 @@ research
             verifiedStateStore.appendEvent("research.loss_analysis.failed", { cycle, error: lossAnalysis.error });
           }
           verifiedStateStore.close();
-          decision = await runResearchDirector(agentObjective, { project: activeProject, competition: adapter.config, ...experimentHistory, ...(scoutContext ? { scout: scoutContext } : {}), ...(failureContext ? { evaluatorFailures: failureContext } : {}), ...(priorContext ? { priorResults: priorContext } : {}), ...(lossAnalysis && "brief" in lossAnalysis ? { lossAnalysis: lossAnalysis.brief } : {}), ...(ideationContext ? { ideation: ideationContext } : {}), constraints: { research_agents_no_file_edits: true, no_submission: true, controller_executes_isolated_experiments: autonomyPolicy(autonomy).canRunIsolatedExperiments }, recentEvents, researchSources, observation, authoritativeEvidence: researchMemory.authoritativeObservations, ultimateGoal: campaign.goal, phaseGoal: phaseGoal ?? null, verifiedState, allocation, evidenceConflicts, laneReports, laneToolResults: laneToolObservationContext(laneReports), crossPollination, agentRoleReviews, researchMemory, experienceReplay: replayContext, literatureFrontier, harnessBenchmarkEvidence, harnessEvolutionPlan, harnessAdaptationAgenda: harnessAdaptationAgenda ?? null, openCriticConstraint, adaptiveHarnessPolicy: adaptiveHarness, goalProgress, triggerContext: campaign.triggerContext ? { eventType: campaign.triggerContext.eventType, eventCreatedAt: campaign.triggerContext.eventCreatedAt, trust: "external_wakeup_signal" } : null }, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, modelPool: researchModelPool, reasoningEffort: options.thinking, timeoutMs: agentTimeoutMs, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, cwd: root, taskId: cycleTaskId, goalId: phaseGoal?.id ?? null, parentTaskId: cycleTaskId, executeTool: researchToolExecutor(adapter, autonomy), maxToolRounds: adaptiveHarness.maxToolRounds, maxToolAttempts: adaptiveHarness.maxToolAttempts, maxAgentAttempts: adaptiveHarness.maxToolAttempts, onToolCall: toolTrace.onToolCall, onToolResult: toolTrace.onToolResult, onActivity: toolTrace.onActivity, onAssistant: toolTrace.onAssistant, onUsage: recordAgentUsage, onToolBudgetExhausted: (details) => {
+          decision = await runResearchDirector(agentObjective, { project: activeProject, competition: adapter.config, ...experimentHistory, ...(scoutContext ? { scout: scoutContext } : {}), ...(failureContext ? { evaluatorFailures: failureContext } : {}), ...(directorTraining ? { trainingInFlight: directorTraining } : {}), ...(priorContext ? { priorResults: priorContext } : {}), ...(lossAnalysis && "brief" in lossAnalysis ? { lossAnalysis: lossAnalysis.brief } : {}), ...(ideationContext ? { ideation: ideationContext } : {}), constraints: { research_agents_no_file_edits: true, no_submission: true, controller_executes_isolated_experiments: autonomyPolicy(autonomy).canRunIsolatedExperiments }, recentEvents, researchSources, observation, authoritativeEvidence: researchMemory.authoritativeObservations, ultimateGoal: campaign.goal, phaseGoal: phaseGoal ?? null, verifiedState, allocation, evidenceConflicts, laneReports, laneToolResults: laneToolObservationContext(laneReports), crossPollination, agentRoleReviews, researchMemory, experienceReplay: replayContext, literatureFrontier, harnessBenchmarkEvidence, harnessEvolutionPlan, harnessAdaptationAgenda: harnessAdaptationAgenda ?? null, openCriticConstraint, adaptiveHarnessPolicy: adaptiveHarness, goalProgress, triggerContext: campaign.triggerContext ? { eventType: campaign.triggerContext.eventType, eventCreatedAt: campaign.triggerContext.eventCreatedAt, trust: "external_wakeup_signal" } : null }, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, modelPool: researchModelPool, reasoningEffort: options.thinking, timeoutMs: agentTimeoutMs, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, cwd: root, taskId: cycleTaskId, goalId: phaseGoal?.id ?? null, parentTaskId: cycleTaskId, executeTool: researchToolExecutor(adapter, autonomy), maxToolRounds: adaptiveHarness.maxToolRounds, maxToolAttempts: adaptiveHarness.maxToolAttempts, maxAgentAttempts: adaptiveHarness.maxToolAttempts, onToolCall: toolTrace.onToolCall, onToolResult: toolTrace.onToolResult, onActivity: toolTrace.onActivity, onAssistant: toolTrace.onAssistant, onUsage: recordAgentUsage, onToolBudgetExhausted: (details) => {
             const exhaustedStore = new ResearchStore(statePath);
             exhaustedStore.appendEvent("research.director.tool_budget.exhausted", { cycle, goalId: phaseGoal?.id ?? null, ...details });
             exhaustedStore.close();
@@ -7537,6 +7570,27 @@ research
           console.log(`Harness · retest ${task.id} could not start: ${error instanceof Error ? error.message : String(error)}`);
         }
       };
+      // Trained experiments whose job finished since the last cycle: now run the normal reduced screen and full evaluation
+      // (the trained output reaches the evaluator through execution.trainOutputEnv). Jobs still training are left alone.
+      const collectTrainedExperiments = async (): Promise<void> => {
+        advanceTraining(root);
+        const trainingStore = new ResearchStore(statePath);
+        const waiting = trainingStore.experiments().filter((entry) => (entry.payload as { status?: unknown }).status === "training").map((entry) => ({ id: entry.id, owner: String((entry.payload as { parent?: unknown }).parent ?? entry.id) }));
+        trainingStore.close();
+        for (const { id: experimentId, owner } of waiting) {
+          const job = readTraining(root, owner);
+          if (!job || (job.status !== "completed" && job.status !== "failed")) continue;
+          const collectStore = new ResearchStore(statePath);
+          collectStore.appendEvent("experiment.training.collected", { experimentId, cycle, trainingStatus: job.status });
+          collectStore.close();
+          console.log(`Training ${job.status} for ${experimentId}; ${job.status === "completed" ? "running its screen and full evaluation" : "recording the training failure"}.`);
+          const collected = await withInfraRetry(experimentId, () => runCampaignExperiment(root, experimentId, "all", campaignRemainingMs(campaign)));
+          if (collected.exitCode === TRAINING_DEFERRED_EXIT) continue;
+          await finalizeAutonomousRun(experimentId, collected);
+          if (collected.exitCode === 0) await executeQueuedHarnessRetest(experimentId);
+        }
+      };
+      await collectTrainedExperiments();
       const executePortfolioCandidate = async (portfolioCandidate: (typeof executionCandidates)[number]): Promise<void> => {
         // Every worker owns its SQLite handle. Parallel candidates must never
         // close or mutate the controller's shared cycle handle.
@@ -7624,6 +7678,7 @@ research
               await implementCampaignHypothesis(root, experimentId, selectedHypothesis, manifest, { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, thinking: options.thinking, fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", protectedCommands: [adapter.config.evaluator.command], workspaceRelativePath: relative(root, adapter.workspacePath(root)), autonomy: autonomy as AutonomyLevel });
               if (candidateHalvingEnabled) {
                 run = await withInfraRetry(experimentId, () => runCampaignExperiment(root, experimentId, "reduced", campaignRemainingMs(campaign)));
+                if (run.exitCode === TRAINING_DEFERRED_EXIT) { noteTrainingDeferred(experimentId, cycle); return; }
                 const screenStore = new ResearchStore(statePath);
                 const screenEvent = screenStore.eventsByType("experiment.screening.completed").reverse().find((event) => (event.payload as { experimentId?: unknown }).experimentId === experimentId);
                 const screenPayload = screenEvent?.payload as { metric?: unknown; metrics?: unknown } | undefined;
@@ -7637,6 +7692,7 @@ research
                 return;
               }
               run = await withInfraRetry(experimentId, () => runCampaignExperiment(root, experimentId, "all", campaignRemainingMs(campaign)));
+              if (run.exitCode === TRAINING_DEFERRED_EXIT) { noteTrainingDeferred(experimentId, cycle); return; }
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               const failedImplementationStore = new ResearchStore(statePath);
@@ -8668,7 +8724,7 @@ async function withFailureEvidence<T extends { exitCode: number; stdout?: string
   };
   const before = countFor();
   const result = await run();
-  if (result.exitCode === 0 || countFor() > before) return result;
+  if (result.exitCode === 0 || result.exitCode === TRAINING_DEFERRED_EXIT || countFor() > before) return result;
   const store = new ResearchStore(statePath);
   try {
     const script = process.argv[1] ?? "evidra";
@@ -8682,7 +8738,7 @@ async function withFailureEvidence<T extends { exitCode: number; stdout?: string
 async function withInfraRetry<T extends { exitCode: number; stdout?: string; stderr?: string }>(experimentId: string, runOnce: () => Promise<T>): Promise<T> {
   const run = () => withFailureEvidence(experimentId, runOnce);
   const first = await run();
-  if (first.exitCode === 0) return first;
+  if (first.exitCode === 0 || first.exitCode === TRAINING_DEFERRED_EXIT) return first;
   const store = new ResearchStore(statePath);
   let retry = false;
   try {
@@ -8700,6 +8756,23 @@ async function withInfraRetry<T extends { exitCode: number; stdout?: string; std
   console.log(`Experiment ${experimentId}: infrastructure failure, pre-flight passes now; retrying once.`);
   return run();
 }
+
+const trainingCommand = program.command("training").description("Long training jobs: list, advance (resume/collect), show a log, cancel");
+trainingCommand.command("list").option("--json", "machine-readable").description("In-flight and finished training jobs with elapsed time and ETA").action((options: { json?: boolean }) => {
+  const states = advanceTraining(root);
+  const briefs = new Map(trainingBriefs(root).map((brief) => [brief.experimentId, brief]));
+  if (options.json) { console.log(JSON.stringify(states.map((state) => ({ experimentId: state.experimentId, status: state.status, elapsedMinutes: Math.round(trainingElapsedSeconds(state) / 60), resumes: state.resumes, brief: briefs.get(state.experimentId) ?? null, failure: state.failure ?? null })), null, 2)); return; }
+  if (!states.length) { console.log("No training jobs."); return; }
+  for (const state of states) {
+    const brief = briefs.get(state.experimentId);
+    console.log(`${state.experimentId}  ${state.status}  ${Math.round(trainingElapsedSeconds(state) / 60)}m/${state.timeoutMinutes}m  resumes ${state.resumes}${brief?.etaMinutes != null ? `  eta ${brief.etaMinutes}m` : ""}${brief?.waitingForGpu ? "  waiting for GPU" : ""}${state.failure ? `  FAILED ${state.failure.cls}: ${state.failure.reason}` : ""}`);
+  }
+});
+trainingCommand.command("advance").description("Start queued jobs, resume vanished ones and detect finished ones (the campaign does this every cycle)").action(() => {
+  for (const state of advanceTraining(root)) console.log(`${state.experimentId}  ${state.status}`);
+});
+trainingCommand.command("log <experimentId>").option("--lines <n>", "tail length", "40").description("Tail of a training job log").action((experimentId: string, options: { lines: string }) => { console.log(trainingLogTail(root, experimentId, Number(options.lines) || 40)); });
+trainingCommand.command("cancel <experimentId>").description("Stop a training job and mark it cancelled").action((experimentId: string) => { const state = cancelTraining(root, experimentId); console.log(state ? `${experimentId}: ${state.status}` : `No training job ${experimentId}.`); });
 
 const launch = new Command("launch").description("Launch-path safety: preflight the exact launch chain, show or clear a systemic halt, check candidate readiness");
 launch.command("preflight").description("Run the configured no-op preflight through the launch chain now (ignores the cache)").action(async () => {
@@ -9014,6 +9087,13 @@ experiment.command("run")
     const worktreePath = pinnedWorktree ?? await ensureWorktree(root, root, id);
     stageDeclaredExperimentData(worktreePath, adapter.config.execution?.dataPaths ?? [], adapter.workspacePath(root), adapter.config.execution?.supportFiles ?? []);
     const experimentCwd = join(worktreePath, relative(root, adapter.workspacePath(root)));
+    // Long-training experiments: a completed training job hands its output to every evaluator stage through trainOutputEnv.
+    const trainExecution = adapter.config.execution;
+    const trainOutputEnv = trainExecution?.trainOutputEnv ?? "EV_WEIGHTS";
+    const trainOwnerId = manifest.parent ?? id;
+    const wantsTraining = Boolean(trainExecution?.trainCommand) && (hypothesis?.payload as { needsTraining?: unknown } | undefined)?.needsTraining === true;
+    const trainedAlready = wantsTraining ? readTraining(root, trainOwnerId) : undefined;
+    if (trainedAlready?.status === "completed") (manifest.resources as { environment?: Record<string, string> }).environment = { ...(manifest.resources.environment ?? {}), [trainOutputEnv]: trainedAlready.outputPath };
     const experimentEnvironment = prepareExperimentEnvironment(manifest, experimentCwd);
     const repairContext: RepairContext = { config: adapter.config, experimentId: id, cwd: experimentCwd, environment: experimentEnvironment, manifest };
     // In repair mode (systemic failure seen) the preflight is re-run, not trusted from cache.
@@ -9063,7 +9143,45 @@ experiment.command("run")
     const candidateEstimator = (manifest.change.configPatch as { estimatorPath?: unknown }).estimatorPath;
     const isCandidateEvaluation = typeof candidateEstimator === "string" && candidateEstimator !== adapter.config.evaluator.estimatorPath;
     const executor = executorFor(manifest.resources.executor, root, (event) => recordRemoteExecution(statePath, event));
-    const smokeCommand = !verificationPlan.standalone && adapter.config.execution?.smokeCommand
+    const runTrainingStage = async (): Promise<"completed" | "deferred"> => {
+      let job = readTraining(root, trainOwnerId);
+      const trainStore = new ResearchStore(statePath);
+      if (!job) {
+        const spec = manifest.parent ? undefined : buildTrainingSpec({ execution: adapter.config.execution, root, workspace: adapter.workspacePath(root), experimentId: id, cwd: experimentCwd, env: experimentEnvironment });
+        if (!spec) {
+          trainStore.saveExperiment({ id, payload: { ...entryPayload, status: "failed", executionPlan } });
+          trainStore.close();
+          throw new Error(`Experiment ${id} needs training but no training job exists for ${trainOwnerId} and none can be submitted.`);
+        }
+        job = submitTraining(root, spec);
+        trainStore.appendEvent("experiment.training.submitted", { experimentId: id, command: spec.command, gpu: spec.gpu, timeoutMinutes: spec.timeoutMinutes, checkpointDir: spec.checkpointDir });
+        console.log(`Experiment ${id}: training submitted (${spec.command.join(" ")}), checkpoints in ${spec.checkpointDir}`);
+      }
+      job = advanceTraining(root).find((entryJob) => entryJob.experimentId === trainOwnerId) ?? job;
+      if (job.status === "failed") {
+        const evidence = trainingFailureEvidence(job);
+        trainStore.appendEvent("experiment.evaluator.failure", { experimentId: id, stage: "train", kind: evidence.kind, reason: evidence.reason, evidence });
+        trainStore.appendEvent("experiment.training.failed", { experimentId: id, failure: job.failure ?? null, exitCode: job.exitCode ?? null, resumes: job.resumes, elapsedSeconds: Math.round(trainingElapsedSeconds(job)) });
+        trainStore.saveExperiment({ id, payload: { ...entryPayload, status: "failed", executionPlan, trainingFailure: { kind: evidence.kind, reason: evidence.reason } } });
+        trainStore.close();
+        process.exitCode = 1;
+        throw new Error(`Training failed (${failureReason(evidence, 12)})`);
+      }
+      if (job.status !== "completed") {
+        trainStore.saveExperiment({ id, payload: { ...entryPayload, status: "training", executionPlan, training: { jobId: trainOwnerId, status: job.status, submittedAt: job.submittedAt } } });
+        trainStore.appendEvent("experiment.training.waiting", { experimentId: id, status: job.status, elapsedSeconds: Math.round(trainingElapsedSeconds(job)), resumes: job.resumes });
+        trainStore.close();
+        process.exitCode = TRAINING_DEFERRED_EXIT;
+        console.log(`Experiment ${id} is training (${job.status}, ${Math.round(trainingElapsedSeconds(job) / 60)} min of ${job.timeoutMinutes}); evaluation resumes when it finishes. Not a failure.`);
+        return "deferred";
+      }
+      trainStore.appendEvent("experiment.training.completed", { experimentId: id, trainingJob: trainOwnerId, outputPath: job.outputPath, elapsedSeconds: Math.round(trainingElapsedSeconds(job)), resumes: job.resumes });
+      trainStore.close();
+      (manifest.resources as { environment?: Record<string, string> }).environment = { ...(manifest.resources.environment ?? {}), [trainOutputEnv]: job.outputPath };
+      experimentEnvironment[trainOutputEnv] = job.outputPath;
+      return "completed";
+    };
+    const smokeCommand = !verificationPlan.standalone && !trainedAlready && adapter.config.execution?.smokeCommand
       ? commandForCandidate(adapter.config.execution.smokeCommand, hypothesis?.payload)
       : undefined;
     if (smokeCommand) {
@@ -9101,8 +9219,13 @@ experiment.command("run")
     } else {
       executionPlan = advanceExecutionStage(executionPlan, "smoke", "skipped");
       const stageStore = new ResearchStore(statePath);
-      stageStore.appendEvent("experiment.stage.smoke.skipped", { experimentId: id, reason: "manifest has no configured smoke command" });
+      stageStore.appendEvent("experiment.stage.smoke.skipped", { experimentId: id, reason: trainedAlready ? "smoke already passed before this experiment was submitted for training" : "manifest has no configured smoke command" });
       stageStore.close();
+    }
+    // Training stage: submit once, then every re-invocation resumes/collects. The campaign does not wait for it.
+    if (wantsTraining && !verificationPlan.standalone) {
+      const trained = await runTrainingStage();
+      if (trained === "deferred") return;
     }
     const reducedCommand = !verificationPlan.standalone && adapter.config.execution?.reducedValidationCommand
       ? commandForCandidate(adapter.config.execution.reducedValidationCommand, hypothesis?.payload)

@@ -244,7 +244,7 @@ export function planWorktreePrune(input: { worktrees: WorktreeInfo[]; statusById
     const status = input.statusById.get(worktree.id);
     if (input.keep.has(worktree.id)) { kept.push({ id: worktree.id, why: "champion lineage" }); continue; }
     if (status === undefined) { kept.push({ id: worktree.id, why: "unknown experiment" }); continue; }
-    if (status === "running" || status === "queued" || status === "pending") { kept.push({ id: worktree.id, why: `status ${status}` }); continue; }
+    if (status === "running" || status === "training" || status === "queued" || status === "pending") { kept.push({ id: worktree.id, why: `status ${status}` }); continue; }
     if (now - worktree.mtimeMs < input.maxAgeHours * 3_600_000) { kept.push({ id: worktree.id, why: "recent" }); continue; }
     prune.push(worktree);
   }

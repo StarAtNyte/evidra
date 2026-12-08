@@ -249,6 +249,26 @@ export const CompetitionConfigSchema = z.object({
     /** The evaluator's memory cap, for example "6G" (the systemd-run MemoryMax of the evaluator wrapper). Shown to the director
      * and used to classify out-of-memory kills as resource_exceeded rather than infrastructure or a refuted idea. */
     memoryHint: z.string().min(1).optional(),
+    /** Long-training experiments. A hypothesis with needsTraining: true is trained first by this command (run in the experiment
+     * worktree, detached, resumable from trainCheckpointDir), and only then screened and evaluated with the trained output passed
+     * to the evaluator through the trainOutputEnv variable (default EV_WEIGHTS). "{checkpointDir}" and "{experimentId}" are substituted in the argv. */
+    trainCommand: z.array(z.string()).min(1).optional(),
+    /** Wall-clock budget across all resumes of one training job. Default 180. */
+    trainTimeoutMinutes: z.number().positive().max(7 * 24 * 60).optional(),
+    trainResources: z.object({
+      /** A GPU job (default true) holds the single GPU lock: two such jobs never overlap. */
+      gpu: z.boolean().optional(),
+      /** Memory cap such as "24G" (systemd MemoryMax when systemd-run --user is available). */
+      memory: z.string().min(1).optional(),
+    }).optional(),
+    /** Workspace-relative base for checkpoints; each experiment gets <base>/<experimentId> (kept outside the pruned worktrees). Default: inside .sota/training. */
+    trainCheckpointDir: z.string().min(1).optional(),
+    /** Environment variable that carries the trained output (checkpoint dir, or dir/trainOutputFile) to the reduced and full evaluators. */
+    trainOutputEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/).optional(),
+    /** File inside the checkpoint dir that a finished training must have written (for example "final.pt"). Exit 0 without it is a training failure. */
+    trainOutputFile: z.string().min(1).optional(),
+    /** Automatic resumes after the job vanished (reboot, kill) before it is declared failed (default 6). */
+    trainMaxResumes: z.number().int().min(0).max(50).optional(),
     /** Run the evaluator in a throwaway worktree before the first experiment and after any competition.json change. Default on. */
     evaluatorPreflight: z.boolean().optional(),
     /** Also run evaluator.command (a full evaluation, possibly slow) in the pre-flight when a reducedValidationCommand exists. Default off. */
@@ -341,6 +361,8 @@ export const ResearchHypothesisSchema = z.object({
     if (forecast.median > forecast.high) context.addIssue({ code: z.ZodIssueCode.custom, path: ["high"], message: "must be greater than or equal to median" });
   }),
   computeCostGpuHours: z.number().nonnegative().default(0),
+  /** The idea is a trained model: Evidra runs execution.trainCommand (detached, resumable) before evaluating. */
+  needsTraining: z.boolean().default(false),
   implementationRisk: z.enum(["low", "medium", "high"]).default("medium"),
   leakageRisk: z.enum(["low", "medium", "high"]).default("low"),
   dependencies: z.array(z.string()).default([]),
