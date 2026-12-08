@@ -75,3 +75,13 @@ test("a new fresh-basin lineage gets its reserved refines, then competes", async
   state.programs.push({ id: "p7", freshRoot: "p5", status: "ok", score: 1.54, mode: "refine" }, { id: "p8", freshRoot: "p5", status: "error", mode: "refine" });
   assert.equal(youngFreshLineage(state, 3, false), undefined); // its 3 refines are used up
 });
+
+test("a cold fresh-basin test that loses to its warm parent does not refute a hypothesis", async () => {
+  const { recordTest } = await import("../dist/director.js");
+  const state = { programs: [], hypotheses: [{ id: "h01", text: "t", rationale: "", prediction: "", family: "f", status: "open", tests: [], createdAt: 0 }] };
+  const parent = { id: "p1", status: "ok", score: 1.51 };
+  recordTest(state, "h01", { id: "p2", status: "ok", score: 1.6, champion: false, fresh: true }, parent, false);
+  assert.equal(state.hypotheses[0].status, "open");
+  recordTest(state, "h01", { id: "p3", status: "ok", score: 1.6, champion: false }, parent, false);
+  assert.equal(state.hypotheses[0].status, "refuted");
+});

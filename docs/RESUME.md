@@ -38,3 +38,14 @@ Steering used at the end of the last session:
 
 See `docs/results/README.md`: circle packing n=26 and n=32 (best known matched), single-core
 SGEMM, char-level LM, bin packing. Each has its champion program and a verification script.
+
+## Known open issues (found by review, not yet fixed)
+
+With `-j` above 1, two things are only counted once an attempt finishes:
+- **Extra protected refines:** a young fresh lineage can get up to `freshRefines + j − 1` refines
+  (`youngFreshLineage`).
+- **Repeated hypothesis tests:** attempts running at the same time can all test the same
+  hypothesis (`nextHypothesis`).
+
+The fix for both is to track running attempts per `freshRoot` and per hypothesis. Neither
+matters with `-j 1`.

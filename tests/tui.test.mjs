@@ -139,7 +139,7 @@ test("frames from a mock-agent run fit 80 and 160 columns in every view", async 
 
   for (const cols of [80, 160]) {
     for (const rows of [24, 40]) {
-      for (const [tab, extra] of [[1, {}], [1, { diff: true }], [1, { prompt: true }], [1, { selected: 0, follow: false }], [2, {}], [3, {}], [4, {}],
+      for (const [tab, extra] of [[1, {}], [1, { diff: true }], [1, { prompt: true }], [1, { selected: 0, follow: false }], [2, {}], [3, {}], [4, {}], [5, {}],
         [1, { input: { kind: "steer", text: "x".repeat(300) } }]]) {
         const view = syncView({ ...initialView(), tab, ...extra }, state.programs.length, layout(cols, rows).body - 1);
         const lines = renderFrame(model, view, cols, rows);
@@ -161,4 +161,35 @@ test("frames from a mock-agent run fit 80 and 160 columns in every view", async 
   if (champ >= 0) assert.match(renderFrame(model, { ...initialView(), selected: champ, follow: false }, 80, 24).map(stripAnsi).join("\n"), /★/);
   // the snapshot dashboard still works and fits too
   for (const line of render(state, ws.task, 80).split("\n")) assert.ok(visibleWidth(line) <= 80, stripAnsi(line));
+});
+
+test("hypotheses view and fresh/hypothesis tags in attempts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evidra-tui-"));
+  cpSync(join(root, "examples/binpack"), dir, { recursive: true });
+  const config = JSON.parse(readFileSync(join(dir, "task.json"), "utf8"));
+  config.agent = { kind: "command", command: `node ${join(root, "tests/fixtures-mutator.mjs")} ${join(mkdtempSync(join(tmpdir(), "evidra-ctr-")), "n")}` };
+  writeFileSync(join(dir, "task.json"), JSON.stringify(config));
+  const ws = new Workspace(dir);
+  await runLoop(ws, { iterations: 2 });
+  const model = loadModel(ws, listRuns(dir), 0);
+  model.state.programs[1].fresh = true;
+  model.state.programs[1].hypothesis = "h7";
+  model.state.hypotheses = [
+    { id: "h7", text: "Penalise fragmentation of the remaining capacity " + "x".repeat(200), rationale: "r", prediction: "p", family: "f", status: "promising", tests: ["p0001", "p0002"], createdAt: 1 },
+    { id: "h8", text: "Second idea", rationale: "r", prediction: "p", family: "f", status: "refuted", tests: [], createdAt: 2 },
+  ];
+  for (const cols of [60, 80, 160]) {
+    const hyp = renderFrame(model, { ...initialView(), tab: 4 }, cols, 24).map(stripAnsi);
+    for (const line of hyp) assert.equal(visibleWidth(line), cols);
+    const text = hyp.join("\n");
+    assert.match(text, /Hypotheses/);
+    assert.match(text, /h7 +promising +2 +Penalise/);
+    assert.match(text, /h8 +refuted +0 +Second idea/);
+    const att = renderFrame(model, { ...initialView(), selected: 1, follow: false }, cols, 24).map(stripAnsi).join("\n");
+    for (const line of att.split("\n")) assert.equal(visibleWidth(line), cols);
+    if (cols >= 160) { assert.match(att, /fresh h7/); assert.match(att, /hypothesis h7/); }
+  }
+  assert.equal(reduce(initialView(), "5", { count: 3, page: 5, running: false, hasState: true }).view.tab, 5);
+  delete model.state.hypotheses;
+  assert.match(renderFrame(model, { ...initialView(), tab: 4 }, 80, 24).map(stripAnsi).join("\n"), /no hypotheses yet/);
 });

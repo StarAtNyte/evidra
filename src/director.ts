@@ -60,7 +60,9 @@ export function recordTest(state: State, id: string, program: Program, parent: P
   if (program.status !== "ok" || program.score === undefined) return;
   if (program.champion) h.status = "supported";
   else if (parent.score !== undefined && better(program.score, parent.score, maximize)) h.status = h.status === "supported" ? h.status : "promising";
-  else if (h.status === "open") h.status = "refuted";
+  // A fresh-basin attempt starts cold, without the parent's carried state, so failing to beat a
+  // warm-started parent is not evidence against the idea: leave the verdict open.
+  else if (h.status === "open" && !program.fresh) h.status = "refuted";
 }
 
 function directorPrompt(ws: Workspace): string {

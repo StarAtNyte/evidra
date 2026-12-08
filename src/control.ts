@@ -2,7 +2,7 @@
  *  file (<state>.lock) holds the pid, so any interface can see whether it is running and stop it.
  *  Steering notes are appended to <state>/steer.jsonl and shown to the agent in every prompt. */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { champion } from "./loop.js";
@@ -70,6 +70,7 @@ export function startRun(ws: Workspace, options: StartOptions): number {
   if (options.agent) args.push("--agent", options.agent);
   const log = openSync(join(ws.home, "run.log"), "a");
   const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log] });
+  closeSync(log); // the child holds its own copy
   child.unref();
   return child.pid!;
 }

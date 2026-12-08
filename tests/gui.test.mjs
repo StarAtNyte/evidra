@@ -40,6 +40,8 @@ test("serves the page on 127.0.0.1", async () => {
   const html = await r.text();
   assert.match(html, /<!DOCTYPE html>/);
   assert.match(html, /EventSource/);
+  assert.match(html, /hypothesesView/);
+  assert.match(html, /title: "Hypotheses"/);
 });
 
 test("runs, state and program endpoints", async () => {
@@ -137,4 +139,20 @@ test("rejects foreign Host headers", async () => {
     req.end();
   });
   assert.equal(status, 403);
+});
+
+test("state endpoint carries hypotheses and fresh/hypothesis program fields", async () => {
+  const ws = new Workspace(dir);
+  const state = ws.load();
+  state.hypotheses = [{ id: "h1", text: "<b>x</b> try y", rationale: "r", prediction: "p", family: "f", status: "supported", tests: ["p0001"], createdAt: 1 }];
+  state.lastDirected = 3;
+  state.programs[1].fresh = true;
+  state.programs[1].hypothesis = "h1";
+  ws.save(state);
+  const r = await get("/api/state?run=.evidra");
+  assert.equal(r.body.state.hypotheses[0].status, "supported");
+  assert.equal(r.body.state.hypotheses[0].text, "<b>x</b> try y");
+  assert.equal(r.body.state.lastDirected, 3);
+  assert.equal(r.body.state.programs[1].fresh, true);
+  assert.equal(r.body.state.programs[1].hypothesis, "h1");
 });

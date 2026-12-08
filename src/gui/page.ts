@@ -338,7 +338,7 @@ function selectRun(name) {
   $("runsel").value = name;
   clear($("feedin")); clear($("ideas"));
   S.tabs = S.tabs.filter(function (t) { return t.kind === "file"; });
-  if (!S.tabs.some(function (t) { return t.key === S.active; }) && S.active !== "routing" && S.active !== "families") S.active = "routing";
+  if (!S.tabs.some(function (t) { return t.key === S.active; }) && S.active !== "routing" && S.active !== "families" && S.active !== "hypotheses") S.active = "routing";
   connect(); loadState(true);
   if (S.logOpen) loadLog();
 }
@@ -433,6 +433,8 @@ function renderIdeas() {
       cls: "row" + (p.id === S.data.championId ? " lead" : "") + (p.status === "duplicate" || p.status === "invalid" || p.status === "agent_error" ? " faded" : "") + (p.id === activeId ? " active" : ""),
       title: tip, onclick: function () { openProgram(p.id); }
     }, ind, el("span", { cls: "dot " + dotCls }), el("span", { cls: "id", text: "#" + (Number(p.id.replace(/\D/g, "")) || 0) }),
+      p.fresh ? el("span", { cls: "chip", text: "fresh", title: "explore attempt started without carried state" }) : null,
+      p.hypothesis ? el("span", { cls: "chip", text: p.hypothesis, title: "tested hypothesis " + p.hypothesis }) : null,
       el("span", { cls: "txt trunc", text: p.mode === "baseline" ? "baseline" : short(p.idea || p.family, 80) }),
       el("span", { cls: "sc", text: p.score !== undefined ? fmt(p.score) : p.status === "duplicate" ? "dup" : p.status === "ok" ? "—" : "✕" })));
   });
@@ -574,6 +576,8 @@ function programCard(p) {
       p.status !== "ok" ? el("span", { cls: "chip st st-" + p.status, text: p.status.replace("_", " ") }) : null,
       p.champion ? el("span", { cls: "chip win", text: "★ champion" }) : null,
       p.repaired ? el("span", { cls: "chip", text: "repaired" }) : null,
+      p.fresh ? el("span", { cls: "chip", text: "fresh", title: "explore attempt started without carried state" }) : null,
+      p.hypothesis ? el("span", { cls: "chip", text: "tests " + p.hypothesis, title: "hypothesis " + p.hypothesis }) : null,
       el("span", { cls: "right" },
         el("span", { cls: "score", text: p.score !== undefined ? fmt(p.score) : "" }), change,
         el("span", { cls: "cost", text: p.costUsd !== undefined ? money(p.costUsd) : "", title: "agent cost" }))),
@@ -644,7 +648,7 @@ function openFile(path) { openTab({ key: "file:" + path, kind: "file", path: pat
 
 function renderTabs() {
   var bar = clear($("tabs"));
-  var fixed = [{ key: "routing", title: "Routing" }, { key: "families", title: "Families" }];
+  var fixed = [{ key: "routing", title: "Routing" }, { key: "families", title: "Families" }, { key: "hypotheses", title: "Hypotheses" }];
   fixed.forEach(function (t) { bar.appendChild(el("div", { cls: "tab fixed" + (S.active === t.key ? " active" : ""), text: t.title, onclick: function () { S.active = t.key; renderTabs(); renderView(true); renderIdeas(); } })); });
   S.tabs.forEach(function (t) {
     var p = t.kind === "program" ? byId(t.id) : null;
@@ -671,6 +675,7 @@ function renderView(force) {
   if (!S.data && S.active === "routing") return;
   if (S.active === "routing") return done(routingView());
   if (S.active === "families") return done(familiesView());
+  if (S.active === "hypotheses") return done(hypothesesView());
   if (!tab) return;
   if (tab.kind === "program") getProgram(tab.id).then(function (r) { done(programView(tab, r)); }).catch(function (e) { done(el("div", { cls: "note", text: e.message })); });
   else api("/api/file?" + q({ path: tab.path })).then(function (r) { done(fileView(r)); }).catch(function (e) { done(el("div", { cls: "note", text: e.message })); });
@@ -688,6 +693,22 @@ function routingView() {
         el("td", { cls: "n" }, el("span", { cls: "bar", style: "width:" + Math.round(48 * r.pulls / maxPulls) + "px" }), String(r.pulls)),
         el("td", { cls: "n", text: r.wins }), el("td", { cls: "n", text: Math.round(100 * r.wins / Math.max(1, r.pulls)) + "%" }),
         el("td", { cls: "n", text: money(r.costUsd / Math.max(1, r.pulls)) }));
+    })));
+  return wrap;
+}
+
+function hypothesesView() {
+  var hyps = (S.data && S.data.state && S.data.state.hypotheses) || [];
+  var wrap = el("div", null, el("div", { cls: "vh" }, el("span", { cls: "title", text: "Research hypotheses" }), el("span", { cls: "dim", text: hyps.length + " from the director" })));
+  if (!hyps.length) { wrap.appendChild(el("div", { cls: "note", text: "No hypotheses yet." })); return wrap; }
+  var cls = { supported: "good", refuted: "bad", promising: "warn", open: "dim" };
+  wrap.appendChild(el("table", { cls: "t" },
+    el("tr", null, el("th", { text: "id" }), el("th", { text: "status" }), el("th", { cls: "n", text: "tests" }), el("th", { text: "hypothesis" }), el("th", { text: "family" }), el("th", { text: "attempts" })),
+    hyps.map(function (h) {
+      return el("tr", { title: (h.rationale || "") + "\n" + (h.prediction ? "prediction: " + h.prediction : "") },
+        el("td", { text: h.id }), el("td", { cls: cls[h.status] || "dim", text: h.status }), el("td", { cls: "n", text: (h.tests || []).length }),
+        el("td", { cls: "w", style: "min-width:240px;white-space:normal", text: h.text }), el("td", { cls: "dim", text: h.family || "" }),
+        el("td", { cls: "dim", text: (h.tests || []).join(", ") }));
     })));
   return wrap;
 }

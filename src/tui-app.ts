@@ -35,7 +35,7 @@ export interface Model {
   prompt: (id: string) => string | undefined;
 }
 
-export type Tab = 1 | 2 | 3 | 4;
+export type Tab = 1 | 2 | 3 | 4 | 5;
 export interface Input { kind: "steer" | "iterations" | "stop"; text: string }
 
 export interface View {
@@ -96,7 +96,7 @@ export function reduce(view: View, key: string, ctx: Ctx): { view: View; effect?
   };
   switch (key) {
     case "q": case "ctrl-c": return { view: v, effect: { kind: "quit" } };
-    case "1": case "2": case "3": case "4": v.tab = Number(key) as Tab; v.scroll = 0; break;
+    case "1": case "2": case "3": case "4": case "5": v.tab = Number(key) as Tab; v.scroll = 0; break;
     case "up": case "k": if (v.tab === 1) select(v.selected - 1); else v.scroll = Math.max(0, v.scroll - 1); break;
     case "down": case "j": if (v.tab === 1) select(v.selected + 1); else v.scroll++; break;
     case "g": case "home": if (v.tab === 1) select(0); else v.scroll = 0; break;
@@ -177,7 +177,7 @@ function header(model: Model, L: Layout): string[] {
 }
 
 function tabBar(view: View, cols: number): string {
-  const names = ["Attempts", "Families", "Routing", "Log"];
+  const names = ["Attempts", "Families", "Routing", "Hypotheses", "Log"];
   const cells = names.map((name, i) => (i + 1 === view.tab ? c.inverse(c.bold(` ${i + 1} ${name} `)) : c.dim(` ${i + 1} ${name} `)));
   const used = visibleWidth(cells.join(" "));
   return `${cells.join(" ")} ${c.dim("─".repeat(Math.max(0, cols - used - 1)))}`;
@@ -186,7 +186,8 @@ function tabBar(view: View, cols: number): string {
 function listRow(p: Program, width: number, maximize: boolean, parent: Program | undefined): string {
   const score = p.score !== undefined ? fmt(p.score) : p.status === "agent_error" ? "agent-err" : p.status;
   const colour = p.score === undefined ? c.red : parent?.score !== undefined && better(p.score, parent.score, maximize) ? c.green : (s: string) => s;
-  const text = clean(p.family && p.family !== "unknown" ? p.family : p.idea);
+  const tags = `${p.fresh ? "fresh " : ""}${p.hypothesis ? `${clean(p.hypothesis)} ` : ""}`;
+  const text = tags + clean(p.family && p.family !== "unknown" ? p.family : p.idea);
   return `${glyph(p)} ${p.id.padEnd(5)} ${(MODE[p.mode] ?? p.mode).padEnd(7)} ${shortModel(p.model).padEnd(6).slice(0, 6)} ${colour(padStart(score, 9))} ${c.dim(truncate(text, Math.max(0, width - 33)))}`;
 }
 
@@ -239,6 +240,9 @@ export function detailLines(model: Model, p: Program, view: View, width: number)
   out.push(`${c.dim("model  ")} ${clean(p.model ?? "agent default")}${p.routed && p.routed !== "agent default" ? c.dim(` (${clean(p.routed)})`) : ""}`);
   out.push(`${c.dim("cost   ")} ${p.costUsd !== undefined ? `$${p.costUsd.toFixed(3)}` : "—"}  ${c.dim("agent")} ${duration(p.agentMs)}  ${c.dim("eval")} ${duration(p.evalMs)}  ${c.dim(localTime(p.createdAt))}`);
   out.push(...labelled("family", p.family, width));
+  if (p.fresh) out.push(`${c.dim("fresh  ")} ${c.cyan("explore started without carried state")}`);
+  else if (p.freshRoot) out.push(`${c.dim("fresh  ")} lineage of fresh basin ${clean(p.freshRoot)}`);
+  if (p.hypothesis) out.push(`${c.dim("tests  ")} hypothesis ${clean(p.hypothesis)}`);
   if (p.card) out.push(...labelled("card", p.card, width));
   out.push(...labelled("idea", p.idea || "—", width));
   if (p.delta) out.push(...labelled("delta", p.delta, width));
@@ -336,6 +340,18 @@ function routingBody(model: Model, view: View, L: Layout): string[] {
   return scrolled(lines, view.scroll, L.body);
 }
 
+function hypothesesBody(model: Model, view: View, L: Layout): string[] {
+  const hyps = model.state!.hypotheses ?? [];
+  const textW = Math.max(10, L.cols - 28);
+  const lines = [c.dim(`${"id".padEnd(6)} ${"status".padEnd(10)} ${"tests".padStart(5)}  hypothesis`)];
+  for (const h of hyps) {
+    const colour = h.status === "supported" ? c.green : h.status === "refuted" ? c.red : h.status === "promising" ? c.cyan : (s: string) => s;
+    lines.push(`${fit(clean(h.id), 6)} ${colour(h.status.padEnd(10))} ${String(h.tests?.length ?? 0).padStart(5)}  ${truncate(clean(h.text), textW)}`);
+  }
+  if (!hyps.length) lines.push(c.dim("no hypotheses yet (the research director has not written an agenda)"));
+  return scrolled(lines, view.scroll, L.body);
+}
+
 function logBody(model: Model, view: View, L: Layout): string[] {
   const top: string[] = [c.bold("steering notes") + c.dim("  (press / to add; the agent sees the latest in every prompt)")];
   if (!model.steer.length) top.push(c.dim("none"));
@@ -362,11 +378,11 @@ function footer(view: View, model: Model, cols: number): string {
   if (view.message) return c.yellow(view.message);
   const on = (flag: boolean, key: string, name: string) => (flag ? c.cyan(`${key} ${name}●`) : `${key} ${name}`);
   const full = view.tab === 1
-    ? `↑↓/jk move  g/G top/end  PgUp/PgDn scroll  ${on(view.diff, "d", "diff")}  ${on(view.prompt, "p", "prompt")}  1-4 views  Tab run  r start  s stop  / steer  q quit`
-    : "↑↓/jk PgUp/PgDn scroll  1-4 views  Tab run  r start  s stop  / steer  q quit";
+    ? `↑↓/jk move  g/G top/end  PgUp/PgDn scroll  ${on(view.diff, "d", "diff")}  ${on(view.prompt, "p", "prompt")}  1-5 views  Tab run  r start  s stop  / steer  q quit`
+    : "↑↓/jk PgUp/PgDn scroll  1-5 views  Tab run  r start  s stop  / steer  q quit";
   const short = view.tab === 1
-    ? `jk move  ${on(view.diff, "d", "diff")}  ${on(view.prompt, "p", "prompt")}  1-4 view  Tab run  r start  s stop  / steer  q quit`
-    : "jk/PgUp/Dn scroll  1-4 view  Tab run  r start  s stop  / steer  q quit";
+    ? `jk move  ${on(view.diff, "d", "diff")}  ${on(view.prompt, "p", "prompt")}  1-5 view  Tab run  r start  s stop  / steer  q quit`
+    : "jk/PgUp/Dn scroll  1-5 view  Tab run  r start  s stop  / steer  q quit";
   return c.dim(visibleWidth(full) <= cols ? full : short);
 }
 
@@ -381,7 +397,8 @@ export function renderFrame(model: Model, view: View, cols: number, rows: number
     if (model.log) body.push("", ...logBody(model, { ...view, scroll: 0 }, { ...L, body: L.body - 2 }));
   } else if (view.tab === 2) body = familiesBody(model, view, L);
   else if (view.tab === 3) body = routingBody(model, view, L);
-  else if (view.tab === 4) body = logBody(model, view, L);
+  else if (view.tab === 4) body = hypothesesBody(model, view, L);
+  else if (view.tab === 5) body = logBody(model, view, L);
   else body = attemptsBody(model, view, L);
   const lines = [...head, tabBar(view, cols)];
   for (let i = 0; i < L.body; i++) lines.push(body[i] ?? "");
