@@ -1087,6 +1087,36 @@ Inspect a long-running campaign without reading raw event payloads:
 
 The command checks the selected provider before starting repository inspection or baseline execution. Under `auto` or `fallback`, the default Codex path can change to a healthy configured local model after recognized usage-limit, network, or route-availability failures; authentication and model-configuration errors remain explicit instead of silently starting an unconfigured run.
 
+## Unattended runs that survive reboots (`evidra daemon`)
+```bash
+cd /path/to/project                     # git repo with competition.json, already `evidra init`-ed
+evidra daemon install --provider codex --budget 8h --lanes 3 --autonomy fast --scout 4 \
+   --goal "..." --memory-max 24G        # writes ~/.config/systemd/user/evidra-<project>.service, enables it,
+                                        # turns on linger (start at boot without login) when permitted
+evidra daemon start                      # evidra daemon stop | status | logs [-f] | prune [--dry-run]
+```
+`install` accepts the same campaign flags as `challenge start` (they are saved to `.sota/daemon/config.json` and replayed
+on every restart so a resumed campaign keeps its runtime fingerprint). `--out <dir>` only writes and validates the unit.
+The unit runs `evidra daemon run` with `Restart=on-failure`, `MemoryMax`, `LimitNOFILE`, the working directory and the
+PATH of the node that ran `install`. Re-run `install` after moving or upgrading evidra (the unit pins the CLI path).
+
+What the supervisor does:
+- **Resume mode is automatic**: no campaign -> fresh `challenge start`; running/paused campaign -> `--resume`;
+  `--skip-baseline` only when a `baseline.completed` event exists. A completed campaign ends the daemon.
+- **Crash/reboot takeover**: a campaign marked `running` whose controller pid is dead (or alive with a stale lease
+  heartbeat; it is killed) is taken over: orphan processes under the worktree base are terminated, abandoned cycle
+  tickets and stale experiments are recovered, then the campaign resumes. A live controller is never doubled.
+- **Heartbeat** `.sota/daemon/heartbeat.json` every 30 s (stale after 120 s).
+- **Watchdog**: a recoverable pause (unchanged decisions, agent/infrastructure failure, provider limit) or a controller
+  crash is retried with exponential backoff (60 s doubling to 30 min, `--max-recoveries`, default 8; a run longer than
+  30 min resets the count). Pauses that need a person (budget exhausted, token budget, unmet operator gate, operator
+  pause, unknown reason) are left alone: the daemon idles and `daemon status` shows `BLOCKED-ON-HUMAN` with the reason.
+  After the retries are used up it idles in `gave-up`.
+- **Housekeeping**: every hour finished experiment worktrees older than `--worktree-max-age-hours` (48) are removed;
+  running experiments and the champion lineage (champions and the parents they inherited from) are always kept.
+- `evidra daemon status` prints one screen: state, phase/cycle, last 5 ledger rows, champion, last heartbeat, budget used
+  and the exact `journalctl --user -u <unit> -f` command. `scripts/daemon-integration.sh` is an optional systemd check.
+
 ## Competition workflow
 
 Challenge mode uses the same research loop with a stricter evaluator contract. It can inspect rules, data, discussions, documentation, and leaderboard observations; establish a local baseline; generate isolated candidates; compare them against the protected evaluator; and retain external score feedback as separate evidence.

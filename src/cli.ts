@@ -64,6 +64,7 @@ import { sha256File } from "./core/evidence.js";
 import { preserveInterruptedImplementation, captureImplementationSnapshot, captureVerificationSourcePin, implementationChanged, implementationEditRetryPrompt, implementationRetryPrompt, resolveImplementationPaths, seedImplementationArtifacts, seedImplementationSource, seedVerificationImplementation, verifyImplementationSnapshot, type ImplementationSnapshot, type PinnedImplementationArtifact } from "./core/implementation-guard.js";
 import { captureEnvironment } from "./core/environment.js";
 import { ensureWorktree, worktreeBasePath } from "./core/worktree.js";
+import { registerDaemon } from "./daemon-cli.js";
 import { compareRuns } from "./core/statistics.js";
 import { createToolTraceRecorder, evaluateTrajectory, providerActivityFailureClass, researchToolFailureClass, semanticAuditTraceEvidence, type TrajectoryEvent } from "./core/trajectories.js";
 import { recoverUncommittedTraceFiles } from "./core/trajectory-recovery.js";
@@ -5595,6 +5596,7 @@ challenge.command("start")
     if (result.exitCode !== 0) process.exitCode = result.exitCode;
   });
 program.addCommand(challenge);
+registerDaemon(program, { root, stateDirectory, statePath, cliScript: process.argv[1] ?? "" });
 
 const research = new Command("research").description("Ask the embedded research agent for the next research decision");
 research.command("examples")

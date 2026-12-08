@@ -94,6 +94,22 @@ isolated workspace/sandbox (read-only for research roles); turns have a 30 min c
 On usage limit, `--limit-policy auto` falls back to a local Ollama model (`--fallback-model`,
 `EVIDRA_FALLBACK_MODEL`) or waits for the reset. Providers `claude` and `local` work the same way.
 
+## Surviving reboots: `evidra daemon`
+For multi-hour runs on a machine that reboots, replace `nohup`/hand-written scripts with the daemon:
+```bash
+evidra daemon install --provider codex --budget 8h --lanes 3 --autonomy fast --scout 4 --goal "..." \
+   --memory-max 24G        # systemd --user unit + linger; flags are the `challenge start` flags
+evidra daemon start
+evidra daemon status       # state, phase, last 5 ledger rows, champion, heartbeat, budget, tail command
+evidra daemon logs -f      # or: journalctl --user -u evidra-<project>.service -f
+```
+It starts fresh when there is no campaign, resumes otherwise, passes `--skip-baseline` only if a baseline event exists,
+takes over a campaign left `running` by a killed controller (cleans orphan processes, recovers the cycle ticket), and
+re-resumes with backoff after recoverable pauses ("unchanged active decisions", agent/provider failures). A pause that
+needs you (budget, operator gate, manual pause) stays paused and shows as BLOCKED-ON-HUMAN in `daemon status`; fix it,
+then `evidra challenge resume` (the daemon attaches to it). Finished experiment worktrees are pruned after 48 h
+(`--worktree-max-age-hours`), keeping the champion lineage. Details: README, "Unattended runs that survive reboots".
+
 ## Gotchas
 - Default autonomy is `safe`: experiments are only proposed ("held by SAFE permissions ... ready for explicit
   approval") and nothing runs unattended. Use `--autonomy fast` for unattended runs (resume can change it).
