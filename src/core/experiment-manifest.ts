@@ -1,3 +1,4 @@
+import { planReplication, type ReplicationPlan } from "./replication.js";
 import { ExperimentManifestSchema, type CompetitionConfig, type ExperimentExecutorKind, type ExperimentManifest } from "./types.js";
 
 export interface ManifestInput {
@@ -100,7 +101,7 @@ export function manifestSummary(manifest: ExperimentManifest): string {
 }
 
 /** Create an independent child manifest without mutating the parent. */
-export function createReplicationManifest(parent: ExperimentManifest, competition: CompetitionConfig): ExperimentManifest {
+export function createReplicationManifest(parent: ExperimentManifest, competition: CompetitionConfig, plan: ReplicationPlan = planReplication(competition, { environment: parent.resources.environment })): ExperimentManifest {
   return createExperimentManifest({
     id: `rep_${Date.now()}_${parent.hypothesisId.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 28)}`,
     parent: parent.id,
@@ -115,7 +116,7 @@ export function createReplicationManifest(parent: ExperimentManifest, competitio
     executor: parent.resources.executor,
     image: parent.resources.image,
     gpu: parent.resources.gpu,
-    environment: parent.resources.environment,
+    environment: plan.seedEnv && plan.seedValue ? { ...(parent.resources.environment ?? {}), [plan.seedEnv]: plan.seedValue } : parent.resources.environment,
     timeoutMinutes: parent.resources.timeoutMinutes,
     folds: parent.evaluation.folds,
     seeds: [...parent.evaluation.seeds, Date.now() % 100000],

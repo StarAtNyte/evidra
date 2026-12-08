@@ -8,7 +8,7 @@ import { classifyLaunchFailure, resolveLaunchPolicy, type LaunchPolicy } from ".
  * the run, into the improvement ledger and into the director's next context so
  * the director can tell "could not evaluate" from "evaluated and worse".
  */
-export type FailureKind = "infra" | "idea" | "resource";
+export type FailureKind = "infra" | "idea" | "resource" | "compliance_rejected";
 
 export interface FailureEvidence {
   stage: string;
@@ -92,6 +92,9 @@ export function detectResourceExceeded(outcome: { exitCode: number | null; outpu
 export const INFRA_FAILURE_CLASSES = ["cuda_oom", "memory_exhausted", "transient_cloud", "data_missing", "dependency", "timeout", "disk", "sandbox"];
 
 export function classifyEvaluatorFailure(outcome: { exitCode: number | null; output: string; failureClass?: string; memoryHint?: string }, policy: LaunchPolicy = resolveLaunchPolicy(undefined)): { kind: FailureKind; reason: string } {
+  // The compliance gate refuses before any evaluator runs: not infrastructure, not the evaluator, not a refuted idea.
+  const complianceMatch = /not started: compliance (?:rejected|needs)|compliance declaration missing/.exec(outcome.output);
+  if (complianceMatch && outcome.exitCode !== 0) return { kind: "compliance_rejected", reason: `compliance gate refused the experiment before any evaluator ran: ${/compliance declaration missing[^\n]*/.exec(outcome.output)?.[0] ?? complianceMatch[0]}` };
   const resource = detectResourceExceeded(outcome);
   if (resource) return { kind: "resource", reason: resource.reason };
   if (outcome.exitCode !== 0 && outcome.failureClass && INFRA_FAILURE_CLASSES.includes(outcome.failureClass)) return { kind: "infra", reason: `evaluator could not run to completion: ${outcome.failureClass}` };
@@ -122,6 +125,7 @@ export function captureFailureEvidence(input: { stage: string; command: string[]
 
 /** One-line text for the ledger `reason`: classification, exit code, command and the last output lines. */
 export function failureReason(evidence: FailureEvidence, maxTailLines = 8): string {
+  if (evidence.kind === "compliance_rejected") return `${evidence.stage} COMPLIANCE REJECTED (idea UNEVALUATED, not an evaluator failure): ${evidence.reason}`;
   const label = evidence.kind === "infra" ? "INFRASTRUCTURE failure (idea UNEVALUATED)" : evidence.kind === "resource" ? "RESOURCE LIMIT exceeded (idea UNEVALUATED, not refuted)" : "evaluator failed without a metric (idea UNEVALUATED)";
   const tail = tailLines(evidence.outputTail, maxTailLines).replace(/\s*\n\s*/g, " / ");
   return `${evidence.stage} ${label}: ${evidence.reason}; exit ${evidence.exitCode ?? "n/a"}; command: ${evidence.command.join(" ")}${tail ? `; output tail: ${tail}` : ""}`;
@@ -131,13 +135,15 @@ export const UNEVALUATED_NOTICE = "UNEVALUATED, not refuted: the evaluator did n
 
 export const RESOURCE_NOTICE = "UNEVALUATED, not refuted: the patch exceeded the evaluator memory cap (resource_exceeded). The idea was never scored. This is not an infrastructure fault and not a dependency failure: reduce the patch's memory use (smaller batches, streaming, float32, fewer workers) or ask for a larger cap; do not abandon the method.";
 
+export const COMPLIANCE_NOTICE = "UNEVALUATED, not refuted: the compliance gate refused this experiment before any evaluator ran because the hypothesis lacked a required declaration (or declared forbidden data). It is not an evaluator or infrastructure failure and does not count as an attempt. Re-propose the same idea with the compliance declarations in theoryCard (dataAccess, ruleRisks, selfCritique, scope.datasets); see complianceDeclaration in evaluatorFailures for the exact fields, allowed values and an example.";
+
 /** What the director sees for one failed attempt in its recent-attempts log. */
 export function directorFailureView(evidence: FailureEvidence): { unevaluated: true; failureKind: FailureKind; notice: string; reason?: string; command: string; exitCode: number | null; outputTail: string } {
   return {
     unevaluated: true,
     failureKind: evidence.kind,
-    notice: evidence.kind === "resource" ? RESOURCE_NOTICE : UNEVALUATED_NOTICE,
-    ...(evidence.kind === "resource" ? { reason: evidence.reason } : {}),
+    notice: evidence.kind === "resource" ? RESOURCE_NOTICE : evidence.kind === "compliance_rejected" ? COMPLIANCE_NOTICE : UNEVALUATED_NOTICE,
+    ...(evidence.kind === "resource" || evidence.kind === "compliance_rejected" ? { reason: evidence.reason } : {}),
     command: evidence.command.join(" "),
     exitCode: evidence.exitCode,
     outputTail: tailLines(evidence.outputTail, 20),
@@ -147,7 +153,7 @@ export function directorFailureView(evidence: FailureEvidence): { unevaluated: t
 export function failureEvidenceFromPayload(value: unknown): FailureEvidence | undefined {
   if (!value || typeof value !== "object") return undefined;
   const payload = value as Partial<FailureEvidence>;
-  if ((payload.kind !== "infra" && payload.kind !== "idea" && payload.kind !== "resource") || !Array.isArray(payload.command) || typeof payload.outputTail !== "string") return undefined;
+  if ((payload.kind !== "infra" && payload.kind !== "idea" && payload.kind !== "resource" && payload.kind !== "compliance_rejected") || !Array.isArray(payload.command) || typeof payload.outputTail !== "string") return undefined;
   return {
     stage: typeof payload.stage === "string" ? payload.stage : "evaluation",
     kind: payload.kind,

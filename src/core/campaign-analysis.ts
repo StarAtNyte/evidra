@@ -68,7 +68,7 @@ export function pairedRatchetEvidence(config: Pick<CompetitionConfig, "evaluator
   try {
     const reference = loadRunUnitScores(referencePath, { ...config, ratchet: { clusterBy: policy.clusterBy } });
     const candidate = loadRunUnitScores(candidatePath, { ...config, ratchet: { clusterBy: policy.clusterBy } });
-    const options = { direction: unitScoreDirection(config), iterations: policy.iterations, confidence: policy.confidence, clusterBy: policy.clusterBy, trim: policy.trim };
+    const options = { direction: unitScoreDirection(config), iterations: policy.iterations, confidence: policy.confidence, clusterBy: policy.clusterBy, trim: policy.trim, ...(policy.bootstrapSeed !== undefined ? { seed: policy.bootstrapSeed } : {}) };
     const paired = pairedBootstrap(reference.units, candidate.units, options);
     const column = policy.segmentColumn;
     const wanted = [...(policy.requireSegments ?? []), ...(policy.guardSegments ?? [])];

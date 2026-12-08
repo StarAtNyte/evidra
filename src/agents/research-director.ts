@@ -6,6 +6,7 @@ import type { ProcessControl } from "../core/process.js";
 import { availableResearchTools, normalizeResearchToolResult, selectResearchTools, toolFailureTrust, type ResearchToolCall, type ResearchToolResult, type ResearchToolSpec } from "../core/tools.js";
 import { boundResearchContext } from "../core/context-budget.js";
 import { alternateResearchLaneRoute } from "./research-lanes.js";
+import { complianceDeclarationGuidance, type ComplianceConfig } from "../core/compliance.js";
 
 function extractJson(output: unknown): unknown {
   const text = String(output).trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
@@ -247,7 +248,7 @@ const RESEARCH_HYPOTHESIS_OUTPUT_SCHEMA = {
   properties: {
     title: { type: "string" },
     formulationFamily: { type: "string" },
-    theoryCard: { type: ["string", "null"], description: "JSON theory card (origin literature|invention|new_theory with model, lossTerm, assumptions, estimation, expectedGain, algorithm; or origin wild with hunch + prediction + cheap cost). Required when theory cards are on; see ideation in the context." },
+    theoryCard: { type: ["string", "null"], description: "JSON theory card; when the competition has compliance rules it MUST also contain dataAccess (non-empty array of data tags), ruleRisks, selfCritique [{rule, verdict clear|brushes|violates, argument}] and scope.datasets (origin literature|invention|new_theory with model, lossTerm, assumptions, estimation, expectedGain, algorithm; or origin wild with hunch + prediction + cheap cost). Required when theory cards are on; see ideation in the context." },
     architectureChange: { anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ["baseline", "proposed"], properties: { baseline: RESEARCH_DESIGN_OUTPUT_SCHEMA, proposed: RESEARCH_DESIGN_OUTPUT_SCHEMA } }], description: "Declared architectural contrast against the actual comparator; null if inapplicable or unknown. This is not evidence of implementation or performance." },
     outcomeType: { type: "string", enum: ["metric", "artifact", "proof", "behavior", "system", "other"] },
     implementationMode: { type: "string", enum: ["modify", "verify"], description: "Use verify when the hypothesis tests existing behavior or gathers evidence without changing source; use modify when an implementation change is required." },
@@ -403,6 +404,13 @@ export async function runResearchDirector(
   const maxToolRounds = Math.max(0, Math.min(options.maxToolRounds ?? 6, 16));
   const maxToolAttempts = Math.max(1, Math.min(options.maxToolAttempts ?? 3, 3));
   const maxAgentAttempts = Math.max(1, Math.min(options.maxAgentAttempts ?? 3, 3));
+  const complianceConfig = ((context as { competition?: { compliance?: ComplianceConfig } }).competition)?.compliance;
+  const complianceRequired = Boolean(complianceConfig && (complianceConfig.rules.length || complianceConfig.allowedData.length));
+  const complianceGuide = complianceRequired ? complianceDeclarationGuidance(complianceConfig, ["dataAccess", "ruleRisks", "selfCritique", "scope"]) : undefined;
+  const theoryCardShape = complianceGuide
+    ? `"theoryCard": {"...": "the theory card JSON object when ideation is on", "dataAccess": ${JSON.stringify(complianceGuide.example.dataAccess)}, "ruleRisks": [], "selfCritique": ${JSON.stringify(complianceGuide.example.selfCritique)}, "scope": {"datasets": ["dataset names"]}},`
+    : `"theoryCard": null,`;
+  const complianceRule = complianceGuide ? `\n- COMPLIANCE (required on every hypothesis): this competition has hard rules. Every hypothesis's theoryCard must be a JSON object that includes dataAccess (non-empty; ${complianceGuide.allowedValues.dataAccess}), ruleRisks, selfCritique (one entry per rule with verdict clear|brushes|violates and a one-sentence argument) and scope.datasets. A hypothesis without them is refused by the compliance gate before any compute and has to be re-asked. Example block: ${JSON.stringify(complianceGuide.example)}` : "";
   const contract = `Return ONLY valid JSON matching this exact shape:
 {
   "phase": "orientation|baseline|data_audit|validation|hypothesis|implementation|evaluation|replication|promotion",
@@ -413,6 +421,7 @@ export async function runResearchDirector(
   "hypotheses": [{
     "title": "short name",
     "formulationFamily": "short method family name, e.g. mean propagation, graph network, gradient boosting; reuse a name from families to refine that family",
+    ${theoryCardShape}
     "architectureChange": null,
     "outcomeType": "metric|artifact|proof|behavior|system|other",
     "implementationMode": "modify|verify",
@@ -441,7 +450,7 @@ export async function runResearchDirector(
   "toolCalls": [{"name": "workspace.files", "arguments": {}}]
 }
 
-How to work. The goal is the best result on the declared evaluator. A run is cheap and the evaluator decides, so prefer running an idea over debating it.
+How to work. The goal is the best result on the declared evaluator. A run is cheap and the evaluator decides, so prefer running an idea over debating it.${complianceRule}
 - Experiments compound within method families. formulationFamily names the method family. An attempt in an existing family starts from that family's best implementation; an attempt in a new family starts from the champion (the best run overall). families in context lists each family's best, attempts, and attempts since improvement, so a new architecture gets refined in its own line before it has to beat the champion.
 - Be ambitious. Everything in the editable solution is fair game: new algorithms, new architectures, new mathematical formulations, and rewrites, as well as tuning. When a family stops improving, move to another instead of tweaking it further. For a new architecture, fill architectureChange against the champion.
 - When explorationTurn is true, select a hypothesis from a new family or a young one (fewer than 3 attempts); Evidra enforces this.

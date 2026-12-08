@@ -36,6 +36,14 @@ verified the rest.)
   paired-bootstrap ratchet (`ratchet.*`: confidence, minLowerBound, clusterBy, requireSegments, guardSegments)
   and `evidra analyze loss|campaign|paired`. Needs at least `ratchet.minUnits` (default 30) units.
 - `evaluator.holdoutCommand`: hidden-data evaluator; champion only if no holdout regression. Never shown to agents.
+- `evaluator.seedEnv`: name of the environment variable your evaluator reads as its random seed. Replications (`rep_*`)
+  rerun with a different value. If you do not set it (and no `*SEED` variable is in the experiment environment), a
+  replication falls back to the hidden holdout with a different bootstrap seed, and with no holdout it is recorded as
+  "deterministic evaluator: replication adds no evidence" and does not count as confirmation. Make your evaluator seedable
+  or provide a holdout so replication means something.
+- `compliance`: when set, each hypothesis must declare `dataAccess` (from `allowedData`), `ruleRisks`, `selfCritique` per rule
+  and `scope.datasets` on its `theoryCard`. The director is prompted for them and re-asked once per cycle if they are
+  missing; a refusal at the run gate is ledgered as `compliance_rejected` and is never an attempt, cooldown or pause.
 - `execution.reducedValidationCommand`: cheap screen used by scout; without it, scout variants run the full evaluator.
 - `execution.dataPaths` / `supportFiles`: untracked data/files copied into each worktree.
 - `execution.worktreeLinks`: git-ignored paths the evaluator needs (`[".venv","runs","data"]`), symlinked from the

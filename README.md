@@ -40,6 +40,18 @@ locked evaluator, keep it if it beats the best result so far, and otherwise disc
 - **A hidden holdout catches overfitting.** Set `evaluator.holdoutCommand` in `competition.json` to an
   evaluator over data the agents cannot read. A run becomes champion only if it improves the primary metric
   and does not regress on the holdout; holdout scores are never shown to the agents.
+- **Compliance refusals are their own outcome.** When `competition.compliance` is set, every hypothesis's
+  `theoryCard` must declare `dataAccess`, `ruleRisks`, `selfCritique` and `scope.datasets`; the director's
+  prompt and schema include them. If any are missing, Evidra re-asks the director once in the same cycle for
+  exactly those fields on that hypothesis. A refusal that still reaches the run gate is recorded as
+  `compliance_rejected` (ledger verdict and failure kind): not infrastructure, not an evaluator failure, not a
+  refuted idea, never an attempt, and never counted toward cooldowns or pauses. The director's next context
+  lists the missing fields, the allowed values and an example block (`evaluatorFailures.complianceDeclaration`).
+- **A replication must be independent.** If the experiment's environment has a `*SEED` variable (or
+  `evaluator.seedEnv` names one), the `rep_*` run repeats with a different seed. Otherwise it is re-judged with a
+  different paired-bootstrap seed on the hidden `holdoutCommand` data when that exists. With neither, the
+  evaluator is deterministic and the ledger row says "deterministic evaluator: replication adds no evidence";
+  such a rerun never satisfies the replication gate or marks a method transferable.
 - **Five phases, not nine.** New campaigns go orientation → baseline → search → replication → promotion. The
   controller still runs the data audit itself; it is no longer a phase the director has to work through.
 - **Any workspace, any goal.** Without a real evaluator (the `local-research` default is `true`), the director

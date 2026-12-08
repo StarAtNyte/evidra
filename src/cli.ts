@@ -143,7 +143,9 @@ import type { AgentProvider } from "./agents/codex-exec.js";
 import { DEFAULT_FORBIDDEN_ENV, environmentSnapshot, extractTraceback, knownRepair, parseRepairAction, rememberRepair, rememberedEnvironment, REPAIR_INSTRUCTIONS, repairPolicyViolations, runRepairCommand, tail, writeEscalation, type EvidencePack, type RepairAction } from "./core/self-repair.js";
 import { planSupervisorTick, type LiveWorker, type QueuedExperiment, type SupervisorPolicy } from "./core/supervisor.js";
 import { failureSignature, candidateDependencies, checkResources, classifyLaunchFailure, dependencyStatus, detectSystemicFailure, missingEnvironment, parseTimeVerbose, resolveEnvContract, resolveLaunchPolicy, resourcesFromOutput, type Dependency, type DependencyStatus, type LaunchClassification, type RecordedFailure, type ResourceVerdict } from "./core/launch-guard.js";
-import { escalateCompliance, reviewCompliance, ComplianceConfigSchema, type ComplianceConfig } from "./core/compliance.js";
+import { planReplication, replicationReason, type ReplicationPlan } from "./core/replication.js";
+import { hypothesesMissingCompliance, mergeDeclarations, reaskComplianceDeclarations } from "./agents/compliance-reask.js";
+import { escalateCompliance, reviewCompliance, complianceDeclarationGuidance, missingDeclarationFields, ComplianceConfigSchema, type ComplianceConfig } from "./core/compliance.js";
 import { loadCardFile, rankTheoryCards, cardStatus, analysisNumbersFromBrief, ideationBrief, isWild, planIdeationRound, readTheoryLedger, recordTheoryVerdict, completeTheoryWriteup, validateTheoryCard, type AnalysisNumbers, type AnyCard } from "./core/theory-cards.js";
 import { appendImprovement, effectiveImprovements, ledgerPaths, readImprovementLedger, renderImprovementLedger, verifyImprovementLedger } from "./core/improvement-ledger.js";
 import { DEFAULT_PRIOR_POLICY, fileSha256, parseLlmPriorRecords, parsePriorMarkdown, priorBrief, priorExtractionPrompt, priorRecordsFromEvents, resolvePriorSources, summarizePrior, type PriorImportBatch, type PriorRecord } from "./core/prior-results.js";
@@ -426,13 +428,14 @@ async function holdoutMetricFor(cwd: string, command: string[], environment: Nod
  * Compliance review of a hypothesis's card. needs_human_ruling is escalated (once) and never screened
  * automatically; rejected cards are closed. Returns undefined when compliant or no rules are set.
  */
-function complianceHold(stateDirectory: string, store: ResearchStore, config: ReturnType<typeof activeCompetition>["config"], card: unknown, title: string | undefined, context: string): { status: "needs_human_ruling" | "rejected"; reason: string } | undefined {
+function complianceHold(stateDirectory: string, store: ResearchStore, config: ReturnType<typeof activeCompetition>["config"], card: unknown, title: string | undefined, context: string): { status: "needs_human_ruling" | "rejected"; reason: string; missingFields?: string[]; guidance?: string } | undefined {
   if (!config.compliance || card === undefined || card === null || typeof card !== "object") return undefined;
   const review = reviewCompliance(card as Record<string, unknown>, config.compliance);
   store.appendEvent("research.compliance.reviewed", { context, ...review });
   if (review.status === "compliant") return undefined;
   if (review.status === "needs_human_ruling") escalateCompliance(stateDirectory, review, { title });
-  return { status: review.status, reason: `compliance ${review.status === "rejected" ? "rejected" : "needs a human ruling (escalated; not screened)"}: ${review.reasons.join("; ")}` };
+  const guidance = review.missingFields?.length ? complianceDeclarationGuidance(config.compliance, review.missingFields).message : undefined;
+  return { status: review.status, reason: `compliance ${review.status === "rejected" ? "rejected" : "needs a human ruling (escalated; not screened)"}: ${review.reasons.join("; ")}`, ...(review.missingFields?.length ? { missingFields: review.missingFields } : {}), ...(guidance ? { guidance } : {}) };
 }
 
 /** Latest loss-analysis numbers per state directory, used to check theory-card arithmetic. */
@@ -575,8 +578,8 @@ function judgeScoutScreens(resultStore: ResearchStore, config: ReturnType<typeof
       for (const decision of promotion.decisions) {
         const screen = screens.find((entry) => entry.experimentId === decision.experimentId)!;
         const described = describe(decision.experimentId);
-        resultStore.appendEvent("research.scout.recorded", { experimentId: decision.experimentId, stage: "screen", improvement: screen.improvement, valid: screen.valid, promoted: decision.promoted, reason: decision.reason, mode: screen.mode, metric: screen.metric ?? null, ...(screen.failure?.kind === "infra" ? { infra: true } : {}), ...(screen.failure?.kind === "resource" ? { resource: true } : {}), ...(screen.failure ? { unevaluated: true } : {}), ...described });
-        appendImprovement(stateDirectory, { campaignStartedAt: activeCampaignStart(resultStore), experimentId: decision.experimentId, runId: screen.runId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: screen.referenceId, candidateMetric: screen.metric ?? null, improvement: screen.improvement, accepted: decision.promoted, verdict: decision.promoted ? "promoted" : screen.valid ? "screened_out" : screen.failure?.kind === "infra" ? "infra_failed" : screen.failure?.kind === "resource" ? "resource_exceeded" : "screen_failed", mode: screen.mode, reason: `${decision.reason}${screen.note && screen.valid ? `; ${screen.note}` : ""}`, ...(screen.ci ? { ci: screen.ci } : {}) });
+        resultStore.appendEvent("research.scout.recorded", { experimentId: decision.experimentId, stage: "screen", improvement: screen.improvement, valid: screen.valid, promoted: decision.promoted, reason: decision.reason, mode: screen.mode, metric: screen.metric ?? null, ...(screen.failure?.kind === "infra" ? { infra: true } : {}), ...(screen.failure?.kind === "resource" ? { resource: true } : {}), ...(screen.failure?.kind === "compliance_rejected" ? { complianceRejected: true } : {}), ...(screen.failure ? { unevaluated: true } : {}), ...described });
+        appendImprovement(stateDirectory, { campaignStartedAt: activeCampaignStart(resultStore), experimentId: decision.experimentId, runId: screen.runId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: screen.referenceId, candidateMetric: screen.metric ?? null, improvement: screen.improvement, accepted: decision.promoted, verdict: decision.promoted ? "promoted" : screen.valid ? "screened_out" : screen.failure?.kind === "infra" ? "infra_failed" : screen.failure?.kind === "resource" ? "resource_exceeded" : screen.failure?.kind === "compliance_rejected" ? "compliance_rejected" : "screen_failed", mode: screen.mode, reason: `${decision.reason}${screen.note && screen.valid ? `; ${screen.note}` : ""}`, ...(screen.ci ? { ci: screen.ci } : {}) });
         console.log(`${decision.promoted ? "PROMOTE" : "drop   "} ${described.title} [${described.techniqueClass}] improvement ${screen.improvement ?? "n/a"} (${screen.mode}${screen.ci ? ` CI [${screen.ci.lower.toPrecision(3)}, ${screen.ci.upper.toPrecision(3)}]` : ""}) - ${decision.reason}`);
       }
   return promotion;
@@ -6917,7 +6920,7 @@ research
           const directorScoutPolicy = campaignScoutPolicy(verifiedStateStore, adapter.config, options.scout);
           const scoutContext = directorScoutPolicy.enabled ? scoutBrief(campaignScoutLedger(verifiedStateStore, adapter.config.metric), directorScoutPolicy) : null;
           const priorContext = priorBrief(priorResultRecords(verifiedStateStore));
-          const failureContext = evaluatorFailureContext(verifiedStateStore, experimentHistory.experimentLog, adapter.config.execution?.memoryHint);
+          const failureContext = evaluatorFailureContext(verifiedStateStore, experimentHistory.experimentLog, adapter.config.execution?.memoryHint, adapter.config.compliance);
           const lossAnalysis = campaignLossAnalysis(verifiedStateStore, adapter.config, experimentHistory.champion?.experimentId);
           if (lossAnalysis && "brief" in lossAnalysis) ideationAnalysis.set(stateDirectory, analysisNumbersFromBrief(lossAnalysis.brief));
           const ideationContext = campaignIdeationContext(stateDirectory, verifiedStateStore, adapter.config);
@@ -7201,6 +7204,16 @@ research
         decisionStore.appendEvent("research.exploration.enforced", { cycle, replaced: decision.selectedHypothesis, selected: explorer.title, family: normalizeFamily(explorer.formulationFamily) });
         decision = { ...decision, selectedHypothesis: explorer.title, nextAction: `Exploration turn: run '${explorer.title}' from a new or young method family.` };
       }
+      // Compliance declarations are required before any compute. When the director omitted them, ask once for exactly
+      // those fields for the same hypotheses in this cycle instead of dropping the ideas at run time.
+      const missingCompliance = hypothesesMissingCompliance(adapter.config.compliance, decision.hypotheses);
+      if (missingCompliance.length && adapter.config.compliance) {
+        decisionStore.appendEvent("research.compliance.declaration_missing", { cycle, hypotheses: missingCompliance, action: "re-ask once in this cycle" });
+        console.log(`Compliance declarations missing for ${missingCompliance.map((item) => `"${item.title}" (${item.missing.join(", ")})`).join("; ")}; asking the director once.`);
+        const answers = await reaskComplianceDeclarations({ config: adapter.config.compliance, items: missingCompliance, options: { provider: options.provider as "codex" | "claude" | "local", model: selectedModel, cwd: root, reasoningEffort: options.thinking, timeoutMs: agentTimeoutMs, limitPolicy: options.limitPolicy as "auto" | "wait" | "fallback" | "stop", fallbackLocalModel: options.limitPolicy === "fallback" || options.limitPolicy === "auto" ? options.fallbackModel : undefined, onUsage: (usage, provider, model) => recordAgentUsage(usage, provider, model, "director", { taskId: cycleTaskId, goalId: phaseGoal?.id ?? null, parentTaskId: cycleTaskId }) }, onProgress: (message) => console.log(message) });
+        decision = { ...decision, hypotheses: mergeDeclarations(decision.hypotheses, answers) };
+        decisionStore.appendEvent("research.compliance.declaration_reasked", { cycle, asked: missingCompliance.map((item) => item.title), supplied: [...answers.keys()], stillMissing: hypothesesMissingCompliance(adapter.config.compliance, decision.hypotheses).map((item) => item.title) });
+      }
       const materialized = materializeResearchDecision(decisionStore, decision);
       const hypothesisQuality = decision.hypotheses.map((hypothesis) => assessHypothesisQuality({
         title: hypothesis.title,
@@ -7451,11 +7464,14 @@ research
           } else {
             completionStore.close();
           }
-          const replication = createReplicationManifest(parentManifest.data, adapter.config);
+          const parentSeedPolicy = resolveRatchetPolicy(adapter.config.ratchet);
+          const replicationPlan = planReplication(adapter.config, { environment: parentManifest.data.resources.environment, bootstrapSeed: parentSeedPolicy.bootstrapSeed });
+          const replication = createReplicationManifest(parentManifest.data, adapter.config, replicationPlan);
           const replicationSetupStore = new ResearchStore(statePath);
-          replicationSetupStore.saveExperiment({ id: replication.id, payload: { ...replication, status: "proposed", replicationOf: experimentId, automatic: true, executionPlan: createExecutionPlan(replication) } });
+          replicationSetupStore.saveExperiment({ id: replication.id, payload: { ...replication, status: "proposed", replicationOf: experimentId, automatic: true, replicationPlan, executionPlan: createExecutionPlan(replication) } });
           replicationSetupStore.saveEdge({ id: `edge_${replication.id}_${experimentId}`, fromId: replication.id, toId: experimentId, relation: "replicates", confidence: 1, evidenceIds: [] });
-          replicationSetupStore.appendEvent("replication.manifest.created", { parentId: experimentId, replicationId: replication.id, automatic: true });
+          replicationSetupStore.appendEvent("replication.manifest.created", { parentId: experimentId, replicationId: replication.id, automatic: true, plan: replicationPlan });
+          if (!replicationPlan.independent) console.log(`Replication ${replication.id}: ${replicationPlan.note}. It is recorded as a rerun, not a confirmation.`);
           console.log(`Independent replication scheduled: ${replication.id}\n${manifestSummary(replication)}`);
           replicationSetupStore.close();
           const replicationRun = await runCampaignExperiment(root, replication.id, "all", campaignRemainingMs(campaign));
@@ -7466,7 +7482,7 @@ research
           const replicationHypothesisPayload = parentManifest.data.hypothesisId
             ? replicationStore.hypotheses().find((entry) => entry.id === parentManifest.data.hypothesisId)?.payload as { title?: unknown; formulationFamily?: unknown; mechanism?: unknown; proposedChange?: unknown } | undefined
             : undefined;
-          if (replicationRun.exitCode === 0 && replicationComparison?.comparison?.direction === "improved" && replicationHypothesisPayload && ablationEvidence.complete) {
+          if (replicationRun.exitCode === 0 && replicationComparison?.comparison?.direction === "improved" && replicationPlan.independent && replicationHypothesisPayload && ablationEvidence.complete) {
             const priorAssessmentEvent = replicationStore.eventsByType("experiment.validation.assessed").reverse().find((event) => (event.payload as { experimentId?: unknown }).experimentId === experimentId);
             const priorAssessment = priorAssessmentEvent?.payload as { experimentId?: string; acceptance?: import("./core/validation-engine.js").ValidationAcceptance } | undefined;
             if (priorAssessment?.acceptance) {
@@ -7683,9 +7699,9 @@ research
             const screened = screenedCandidates.find((entry) => entry.experimentId === screenDecision.experimentId);
             const screenFailure = screened?.valid === true ? undefined : experimentFailureEvidence(promotionStore, screenDecision.experimentId);
             const screenReason = screenFailure ? failureReason(screenFailure) : screenDecision.reason;
-            promotionStore.appendEvent("research.scout.recorded", { cycle, experimentId: screenDecision.experimentId, stage: "screen", improvement: screenDecision.improvement, valid: screened?.valid === true, promoted: screenDecision.promoted, reason: screenReason, ...(screenFailure?.kind === "infra" ? { infra: true } : {}), ...(screenFailure?.kind === "resource" ? { resource: true } : {}), ...(screenFailure ? { unevaluated: true } : {}), referenceScreen: referenceScreen ?? null, metric: screened?.metric ?? null, ...described });
+            promotionStore.appendEvent("research.scout.recorded", { cycle, experimentId: screenDecision.experimentId, stage: "screen", improvement: screenDecision.improvement, valid: screened?.valid === true, promoted: screenDecision.promoted, reason: screenReason, ...(screenFailure?.kind === "infra" ? { infra: true } : {}), ...(screenFailure?.kind === "resource" ? { resource: true } : {}), ...(screenFailure?.kind === "compliance_rejected" ? { complianceRejected: true } : {}), ...(screenFailure ? { unevaluated: true } : {}), referenceScreen: referenceScreen ?? null, metric: screened?.metric ?? null, ...described });
             try {
-              appendImprovement(stateDirectory, { campaignStartedAt: campaign.startedAt, experimentId: screenDecision.experimentId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: referenceScreen === undefined ? undefined : "reference-screen", referenceMetric: referenceScreen ?? null, candidateMetric: screened?.metric ?? null, improvement: screenDecision.improvement, accepted: screenDecision.promoted, verdict: screenDecision.promoted ? "promoted" : screened?.valid ? "screened_out" : screenFailure?.kind === "infra" ? "infra_failed" : screenFailure?.kind === "resource" ? "resource_exceeded" : "screen_failed", mode: "reduced_screen", reason: screenReason });
+              appendImprovement(stateDirectory, { campaignStartedAt: campaign.startedAt, experimentId: screenDecision.experimentId, stage: "screen", title: described.title, family: described.family, techniqueClass: described.techniqueClass, metricName: adapter.config.metric.name, direction: adapter.config.metric.direction, referenceId: referenceScreen === undefined ? undefined : "reference-screen", referenceMetric: referenceScreen ?? null, candidateMetric: screened?.metric ?? null, improvement: screenDecision.improvement, accepted: screenDecision.promoted, verdict: screenDecision.promoted ? "promoted" : screened?.valid ? "screened_out" : screenFailure?.kind === "infra" ? "infra_failed" : screenFailure?.kind === "resource" ? "resource_exceeded" : screenFailure?.kind === "compliance_rejected" ? "compliance_rejected" : "screen_failed", mode: "reduced_screen", reason: screenReason });
             } catch (error) {
               promotionStore.appendEvent("experiment.improvement_ledger.failed", { experimentId: screenDecision.experimentId, error: error instanceof Error ? error.message : String(error) });
             }
@@ -8509,13 +8525,13 @@ function runResourceVerdict(config: CompetitionConfig, stdout: string | undefine
 function campaignEvaluationOutcomes(store: ResearchStore): EvaluationOutcome[] {
   const since = activeCampaignStart(store);
   const within = (event: { createdAt?: string }): boolean => !since || !event.createdAt || Date.parse(event.createdAt) >= Date.parse(since);
-  const failures = store.eventsByType("experiment.evaluator.failure").filter(within).map((event) => ({ at: event.createdAt ?? "", infra: (event.payload as { kind?: unknown }).kind === "infra" }));
+  const failures = store.eventsByType("experiment.evaluator.failure").filter(within).filter((event) => (event.payload as { kind?: unknown }).kind !== "compliance_rejected").map((event) => ({ at: event.createdAt ?? "", infra: (event.payload as { kind?: unknown }).kind === "infra" }));
   const results = [...store.eventsByType("experiment.screening.completed"), ...store.eventsByType("experiment.ratchet.checked")].filter(within).map((event) => ({ at: event.createdAt ?? "", infra: false }));
   return [...failures, ...results];
 }
 
 /** Unevaluated recent attempts, with their captured evidence, for the director's context. */
-function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<ReturnType<typeof campaignSearchState>["experimentLog"][number]>, memoryHint?: string): Record<string, unknown> | undefined {
+function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<ReturnType<typeof campaignSearchState>["experimentLog"][number]>, memoryHint?: string, compliance?: ComplianceConfig): Record<string, unknown> | undefined {
   const unevaluated = log.filter((entry) => entry.unevaluated).slice(-8);
   if (!unevaluated.length) return undefined;
   const lastPreflight = [...store.eventsByType("preflight.evaluator.completed").map((event) => ({ ok: true, event })), ...store.eventsByType("preflight.evaluator.failed").map((event) => ({ ok: false, event }))]
@@ -8525,6 +8541,7 @@ function evaluatorFailureContext(store: ResearchStore, log: ReadonlyArray<Return
     instruction: "These ideas were NOT evaluated. If failureKind is infra, the evaluator could not run; Evidra re-checks the pre-flight and retries them once, so do not propose a dependency or environment change yourself and do not stop. Keep proposing new hypotheses; you may re-propose an unevaluated idea. Read outputTail for the real cause before explaining a failure.",
     ...(memoryHint ? { evaluatorMemoryCap: memoryHint } : {}),
     ...(unevaluated.some((entry) => entry.resource) ? { resourceExceeded: `Attempts with failureKind "resource" exceeded the evaluator memory cap${memoryHint ? ` of ${memoryHint}` : ""}. They were never scored: reduce the patch's memory use or ask for a larger cap. They are not refuted ideas and not dependency failures.` } : {}),
+    ...(unevaluated.some((entry) => entry.complianceRejected) ? { complianceDeclaration: { why: "Attempts with failureKind \"compliance_rejected\" were refused by the compliance gate before any evaluator ran. They are not evaluator failures, not infrastructure, not refuted, and not counted as attempts. Re-propose the idea with the declarations below on its theoryCard.", ...complianceDeclarationGuidance(compliance, [...new Set(unevaluated.flatMap((entry) => entry.complianceRejected ? (store.experiments().find((candidate) => candidate.id === entry.experimentId)?.payload as { missingComplianceFields?: string[] } | undefined)?.missingComplianceFields ?? ["dataAccess"] : []))]) } } : {}),
     evaluatorPreflight: lastPreflight ? { passed: lastPreflight.ok, at: (lastPreflight.event.payload as { at?: unknown }).at ?? null } : null,
     attempts: unevaluated.map((entry) => ({ experimentId: entry.experimentId, idea: entry.idea, status: entry.status, ...entry.failure })),
   };
@@ -8974,10 +8991,14 @@ experiment.command("run")
     if (Object.keys(rememberedFixes).length) (manifest.resources as { environment?: Record<string, string> }).environment = { ...rememberedFixes, ...(manifest.resources.environment ?? {}) };
     const compliance = complianceHold(stateDirectory, store, adapter.config, (hypothesis?.payload as { theoryCard?: unknown } | undefined)?.theoryCard, (hypothesis?.payload as { title?: string } | undefined)?.title, `experiment ${id}`);
     if (compliance) {
-      if (compliance.status === "rejected") store.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: "rejected", rejection: compliance.reason } });
+      if (compliance.status === "rejected") {
+        store.saveExperiment({ id, payload: { ...(entry.payload as Record<string, unknown>), status: "rejected", rejection: compliance.reason, complianceRejected: true, ...(compliance.missingFields ? { missingComplianceFields: compliance.missingFields } : {}) } });
+        // Its own failure kind: not infrastructure, not the evaluator, not a refuted idea. The director gets the exact fields to supply.
+        recordFailureEvidence(store, adapter.config, id, "compliance", { command: [process.execPath, process.argv[1] ?? "evidra", "experiment", "run", id], exitCode: 1, stdout: `Experiment ${id} not started: ${compliance.reason}`, stderr: compliance.guidance ?? "" });
+      }
       store.close();
       process.exitCode = compliance.status === "rejected" ? 1 : 75;
-      console.log(`Experiment ${id} not started: ${compliance.reason}`);
+      console.log(`Experiment ${id} not started: ${compliance.reason}${compliance.guidance ? `\n${compliance.guidance}` : ""}`);
       return;
     }
     const readiness = launchReadiness(adapter.config, hypothesis?.payload, manifest.resources.environment ?? {});
@@ -9489,7 +9510,8 @@ experiment.command("run")
         );
         const ratchetBaselineRun = historicalRuns.find((entry) => entry.id === ratchet.sourceId)?.run ?? baselineRun;
         const ratchetComparison = ratchet.sourceId === baselineRun.runId ? comparison : compareRuns(ratchetBaselineRun, RunResultSchema.parse(recorded), metricName, primaryMetricDirection === "minimize");
-        const ratchetPolicy = resolveRatchetPolicy(adapter.config.ratchet);
+        const replicationPlan = (entry.payload as { replicationPlan?: ReplicationPlan } | undefined)?.replicationPlan;
+        const ratchetPolicy = { ...resolveRatchetPolicy(adapter.config.ratchet), ...(replicationPlan ? { bootstrapSeed: replicationPlan.bootstrapSeed } : {}) };
         const referenceUnitScores = ratchet.sourceId === baselineRun.runId
           ? unitScoresArtifactPath((baselinePayload as { artifactPaths?: unknown } | undefined)?.artifactPaths)
           : unitScoresArtifactPath((resultStore.runs().find((entry) => entry.id === ratchet.sourceId)?.payload as { artifacts?: unknown } | undefined)?.artifacts);
@@ -9522,7 +9544,7 @@ experiment.command("run")
               accepted,
               verdict,
               mode: ratchetDecision.mode,
-              reason,
+              reason: replicationReason(replicationPlan, reason),
               ...(ratchetDecision.paired ? { ci: { lower: ratchetDecision.paired.lower, upper: ratchetDecision.paired.upper, confidence: ratchetDecision.paired.confidence, matched: ratchetDecision.paired.matched, probabilityImproved: ratchetDecision.paired.probabilityImproved } } : {}),
               ...(runResources ? { resources: { ...(runResources.peakRssMb !== undefined ? { peakRssMb: runResources.peakRssMb } : {}), ...(runResources.wallSeconds !== undefined ? { wallSeconds: runResources.wallSeconds } : {}), ...(runResources.predictedHostedWallSeconds !== undefined ? { predictedHostedWallSeconds: runResources.predictedHostedWallSeconds } : {}), ...(runResources.measuredHostedWallSeconds !== undefined ? { measuredHostedWallSeconds: runResources.measuredHostedWallSeconds } : {}), ok: runResources.ok, reasons: runResources.reasons } } : {}),
               ...(ratchetDecision.segments?.length ? { segments: ratchetDecision.segments.map((entry) => ({ segment: entry.segment, role: entry.role, passed: entry.passed, ...(entry.paired ? { lower: entry.paired.lower, upper: entry.paired.upper, meanImprovement: entry.paired.meanImprovement, matched: entry.paired.matched } : {}) })) } : {}),
@@ -9558,6 +9580,20 @@ experiment.command("run")
             recordRatchetStep(false, "holdout_regressed", "primary improved but the hidden holdout regressed", "holdout");
           }
         }
+        // A replication of a deterministic dev-split evaluation reproduces the original exactly. When a hidden holdout exists
+        // it is the disjoint data the replication is judged on, whether or not the dev-split ratchet accepted the run.
+        const replicationHoldoutCommand = adapter.config.evaluator.holdoutCommand;
+        if (replicationPlan?.useHoldout && replicationHoldoutCommand && !ratchetDecision.accept) {
+          let holdoutBaseline = holdoutReference(resultStore, campaignStartedAt);
+          if (holdoutBaseline === undefined) {
+            holdoutBaseline = await holdoutMetricFor(adapter.workspacePath(root), replicationHoldoutCommand, prepareExperimentEnvironment(manifest, adapter.workspacePath(root)), metricName, adapter.config.evaluatorTimeoutMinutes);
+            resultStore.appendEvent("experiment.holdout.completed", { experimentId: "original", metric: holdoutBaseline ?? null, kept: holdoutBaseline !== undefined });
+          }
+          const replicationHoldout = await holdoutMetricFor(experimentCwd, commandForCandidate(replicationHoldoutCommand, hypothesis?.payload), experimentEnvironment, metricName, adapter.config.evaluatorTimeoutMinutes);
+          const agrees = holdoutAllows(replicationHoldout, holdoutBaseline, primaryMetricDirection);
+          resultStore.appendEvent("experiment.holdout.completed", { experimentId: id, metric: replicationHoldout ?? null, reference: holdoutBaseline ?? null, kept: agrees, replication: true });
+          recordRatchetStep(false, agrees ? "replication_holdout_agrees" : "replication_holdout_disagrees", `disjoint holdout ${replicationHoldout ?? "n/a"} vs reference ${holdoutBaseline ?? "n/a"}`, "holdout");
+        }
         const operator = manifest.searchOperator ?? "ucb_portfolio";
         resultStore.appendEvent("experiment.comparison.completed", { experimentId: id, baselineSource: baselineEvent?.createdAt ?? "baseline", comparison, searchOperator: operator });
         const gates = resultStore.experimentGates(id);
@@ -9580,7 +9616,7 @@ experiment.command("run")
           evaluationCoverage: validateEvaluationMatrix(manifest, recorded, metricName).valid,
           leakageAuditPassed: gates.leakageAuditPassed,
           reviewerApproved: gates.reviewerApproved,
-          independentReplicationObserved: typeof entryPayload.replicationOf === "string" || typeof manifest.parent === "string",
+          independentReplicationObserved: (typeof entryPayload.replicationOf === "string" || typeof manifest.parent === "string") && (entryPayload as { replicationPlan?: { independent?: unknown } }).replicationPlan?.independent !== false,
           comparisonCount,
           sequentialLook,
           requirePermutationTest: true,

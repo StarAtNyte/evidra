@@ -119,6 +119,8 @@ export interface ScoutLedgerEntry {
   infra?: boolean;
   /** The patch exceeded the evaluator memory cap: unevaluated, ignored like an infrastructure failure. */
   resource?: boolean;
+  /** Refused by the compliance gate before any evaluator ran: not an attempt, no cooldown. */
+  complianceRejected?: boolean;
 }
 
 export interface ScoutClassSummary {
@@ -135,7 +137,7 @@ export interface ScoutClassSummary {
 
 /** Summarize the tried-classes ledger. Entries are oldest first. */
 export function summarizeScoutLedger(allEntries: readonly ScoutLedgerEntry[], policy: Pick<ScoutPolicy, "cooldown">): ScoutClassSummary[] {
-  const entries = allEntries.filter((entry) => !entry.infra && !entry.resource);
+  const entries = allEntries.filter((entry) => !entry.infra && !entry.resource && !entry.complianceRejected);
   const byClass = new Map<string, ScoutClassSummary & { lastIndex: number; validEntries: number }>();
   entries.forEach((entry, index) => {
     const summary = byClass.get(entry.techniqueClass) ?? { techniqueClass: entry.techniqueClass, label: techniqueLabel(entry.techniqueClass), screens: 0, fulls: 0, bestImprovement: null, accepted: 0, othersSinceLast: 0, coolingDown: false, lastIndex: index, validEntries: 0 };
@@ -283,6 +285,7 @@ export function scoutLedgerFromEvents(events: ReadonlyArray<{ payload: unknown; 
       valid: payload.valid === true,
       ...(payload.infra === true ? { infra: true } : {}),
       ...(payload.resource === true ? { resource: true } : {}),
+      ...(payload.complianceRejected === true ? { complianceRejected: true } : {}),
       ...(typeof payload.promoted === "boolean" ? { promoted: payload.promoted } : {}),
       ...(typeof payload.accepted === "boolean" ? { accepted: payload.accepted } : {}),
       ...(event.createdAt ? { recordedAt: event.createdAt } : {}),

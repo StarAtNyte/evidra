@@ -45,7 +45,52 @@ export const ComplianceDeclarationSchema = z.object({
 export type ComplianceDeclaration = z.infer<typeof ComplianceDeclarationSchema>;
 
 export type ComplianceStatus = "compliant" | "needs_human_ruling" | "rejected";
-export interface ComplianceReview { cardId: string; status: ComplianceStatus; reasons: string[]; rules: string[]; ruling?: ComplianceConfig["rulings"][number] }
+export interface ComplianceReview {
+  cardId: string;
+  status: ComplianceStatus;
+  reasons: string[];
+  rules: string[];
+  ruling?: ComplianceConfig["rulings"][number];
+  /** Set when the card lacks required declarations: the top-level fields to supply (for example dataAccess). */
+  missingFields?: string[];
+}
+
+/** Top-level declaration fields a zod failure on a card names (dataAccess, scope, ...). */
+export function missingDeclarationFields(card: unknown): string[] {
+  const parsed = ComplianceDeclarationSchema.safeParse(card && typeof card === "object" ? card : {});
+  if (parsed.success) return [];
+  return [...new Set(parsed.error.issues.map((issue) => String(issue.path[0] ?? "dataAccess")))];
+}
+
+/**
+ * Precise, actionable text for the director: which declaration fields are missing, the values the
+ * competition allows, and a ready-to-fill example block. Used in the director's next context and in the re-ask.
+ */
+export function complianceDeclarationGuidance(config: ComplianceConfig | undefined, missing: readonly string[] = ["dataAccess"]): { missingFields: string[]; allowedValues: Record<string, unknown>; example: Record<string, unknown>; message: string } {
+  const rules = config?.rules ?? [];
+  const allowed = config?.allowedData ?? [];
+  const firstRule = rules[0]?.id ?? "rule-id";
+  const example = {
+    dataAccess: [allowed[0] ?? "given_columns"],
+    ruleRisks: [] as Array<{ rule: string; why: string }>,
+    selfCritique: rules.slice(0, 2).map((rule) => ({ rule: rule.id, verdict: "clear", argument: `Uses only declared inputs; does not touch what ${rule.id} forbids.` })),
+    scope: { datasets: ["<dataset names this idea reads>"] },
+  };
+  if (!example.selfCritique.length) example.selfCritique.push({ rule: firstRule, verdict: "clear", argument: "Uses only declared inputs; no hard rule is touched." });
+  const allowedValues = {
+    dataAccess: allowed.length ? `any of: ${allowed.join(", ")} (a tag outside this list needs a human ruling; a forbidden tag is rejected)` : "data-access tags such as given_columns",
+    "selfCritique[].verdict": ["clear", "brushes", "violates"],
+    "selfCritique[].rule": rules.map((rule) => rule.id),
+    "ruleRisks[].rule": rules.map((rule) => rule.id),
+  };
+  const fields = missing.length ? [...missing] : ["dataAccess"];
+  const message = [
+    `Compliance declaration missing: supply ${fields.join(", ")} on the hypothesis's theoryCard (a JSON object; put these keys at its top level).`,
+    `Allowed values: dataAccess = ${allowedValues.dataAccess}; selfCritique[].verdict = clear|brushes|violates; rule ids = ${rules.map((rule) => rule.id).join(", ") || "none configured"}.`,
+    `Example block to merge into theoryCard: ${JSON.stringify(example)}`,
+  ].join("\n");
+  return { missingFields: fields, allowedValues, example, message };
+}
 
 function cardText(card: Record<string, unknown>): string {
   const skip = new Set(["citations", "dataAccess", "ruleRisks", "selfCritique", "scope"]);
@@ -75,7 +120,7 @@ export function reviewCompliance(card: Record<string, unknown>, config: Complian
   const cardId = String(card.id ?? card.title ?? "card");
   if (!config || (!config.rules.length && !config.allowedData.length)) return { cardId, status: "compliant", reasons: ["no compliance rules configured"], rules: [] };
   const declared = ComplianceDeclarationSchema.safeParse(card);
-  if (!declared.success) return { cardId, status: "rejected", reasons: [`compliance declaration missing: ${declared.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`], rules: [] };
+  if (!declared.success) return { cardId, status: "rejected", reasons: [`compliance declaration missing: ${declared.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`], rules: [], missingFields: missingDeclarationFields(card) };
   const declaration = declared.data;
   const datasets = declaration.scope.datasets;
   const ruling = config.rulings.find((entry) => entry.card === cardId && (!entry.datasets || datasets.every((dataset) => entry.datasets!.includes(dataset))));

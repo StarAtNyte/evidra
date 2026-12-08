@@ -72,6 +72,8 @@ export const CompetitionConfigSchema = z.object({
     /** Optional evaluator on data the agents never see. A run becomes the champion only if
      * it improves the primary metric and does not regress on this holdout. */
     holdoutCommand: z.array(z.string()).min(1).optional(),
+    /** Environment variable the evaluator reads as its random seed. Replications rerun with a different value; without it (and without a holdout) a replication of a deterministic evaluator adds no evidence. */
+    seedEnv: z.string().min(1).optional(),
     /** Optional per-unit score file the evaluator writes (relative to the evaluator cwd): one row per
      * evaluation unit with an id, a score, and optional segment columns. Enables the paired ratchet
      * and loss decomposition. CSV/TSV/JSONL/JSON, or Parquet/Feather when Python pandas is available. */
