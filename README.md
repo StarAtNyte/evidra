@@ -1129,6 +1129,17 @@ What the supervisor does:
 - `evidra daemon status` prints one screen: state, phase/cycle, last 5 ledger rows, champion, last heartbeat, budget used
   and the exact `journalctl --user -u <unit> -f` command. `scripts/daemon-integration.sh` is an optional systemd check.
 
+### Soft budgets, wind-down and handoff
+
+The campaign budget is a target. Wind-down begins at about 85% of it (configurable `budget.windDownFraction`) but slides later while
+the campaign is still productive; a hard ceiling (default 150% of the time and token targets) is the only forced stop, and even
+then training jobs are suspended with resume tokens rather than killed. Stagnation (no kept result and no resolved evidence for N
+cycles) ends a campaign early with a diagnosis. Wind-down replicates the champion, runs the holdout on it and the top near-misses and runs
+`submission.finalizeCommand` (given `EVIDRA_CHAMPION_DIR` / `EVIDRA_CHAMPION_WEIGHTS`); it never submits externally. `.sota/HANDOFF.json`
+and `.sota/FINAL_REPORT.md` are written at wind-down, on SIGTERM and on takeover; `evidra handoff [--print]` regenerates them, and
+`evidra resume --from-handoff [--extend 2h]` continues from the handoff alone. An optional `notify` command is called on new champion,
+wind-down start, budget extension, campaign finished and blocked-on-human. Details: `docs/RUN-ON-A-NEW-CHALLENGE.md`.
+
 ## Competition workflow
 
 Challenge mode uses the same research loop with a stricter evaluator contract. It can inspect rules, data, discussions, documentation, and leaderboard observations; establish a local baseline; generate isolated candidates; compare them against the protected evaluator; and retain external score feedback as separate evidence.

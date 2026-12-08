@@ -189,6 +189,24 @@ export const CompetitionConfigSchema = z.object({
     refreshMinutes: z.number().positive().finite().optional(),
   })).default([]),
   evaluatorTimeoutMinutes: z.number().positive().default(60),
+  /** Soft, progress-aware campaign budget. The CLI budget is a target; see core/budget-policy.ts. All fields optional. */
+  budget: z.object({
+    mode: z.enum(["soft", "hard"]).default("soft"),
+    windDownFraction: z.number().min(0.1).max(1).default(0.85),
+    ceilingFraction: z.number().min(1).max(5).default(1.5),
+    tokenCeilingFraction: z.number().min(1).max(5).default(1.5),
+    stagnationCycles: z.number().int().min(2).default(8),
+    improvementWindow: z.number().int().min(1).default(3),
+    slideStepFraction: z.number().min(0.01).max(1).default(0.1),
+    highPriorScore: z.number().default(0.6),
+    /** How many near-miss candidates besides the champion get a closing holdout run. Default 3. */
+    closingNearMisses: z.number().int().min(0).max(10).default(3),
+  }).optional(),
+  /** Optional hook invoked on new champion, wind-down start, budget slide, campaign finished and blocked-on-human. */
+  notify: z.object({
+    command: z.array(z.string().min(1)).min(1),
+    timeoutSeconds: z.number().positive().default(60),
+  }).optional(),
   submission: z.object({
     platform: z.enum(["manual", "kaggle", "command", "http"]).default("manual"),
     source: z.enum(["prediction", "workspace"]).default("prediction"),
@@ -206,6 +224,8 @@ export const CompetitionConfigSchema = z.object({
     fileField: z.string().min(1).max(80).default("file").optional(),
     /** Run inside the best validated experiment's worktree when a campaign ends, so the
      * autonomous run itself writes the final submission files. */
+    /** Runs in the champion's worktree at wind-down / campaign end with EVIDRA_CHAMPION_DIR, EVIDRA_CHAMPION_WEIGHTS,
+     * EVIDRA_CHAMPION_EXPERIMENT and EVIDRA_FINAL_DIR in its environment. It must build artifacts only; it never submits. */
     finalizeCommand: z.array(z.string().min(1)).min(1).optional(),
     finalizeTimeoutMinutes: z.number().positive().finite().default(120).optional(),
     /** How many leading candidates to re-score with the current evaluator before choosing the final one. */

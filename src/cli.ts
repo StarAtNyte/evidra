@@ -57,7 +57,7 @@ import { persistExecutionStageResult } from "./core/stage-executor.js";
 import { availableResearchTools, executeResearchTool } from "./core/tools.js";
 import { externalToolStatus, loadExternalResearchTools, recordExternalToolHealth, setExternalToolStatus } from "./core/external-tools.js";
 import { projectVerifiedSubtaskState } from "./core/subtask-state.js";
-import { advanceTraining, buildTrainingSpec, cancelTraining, listTraining, readTraining, submitTraining, trainingBriefs, trainingElapsedSeconds, trainingFailureEvidence, trainingLogTail } from "./core/training.js";
+import { advanceTraining, buildTrainingSpec, cancelTraining, listTraining, readTraining, resumeSuspendedTraining, submitTraining, trainingBriefs, trainingElapsedSeconds, trainingFailureEvidence, trainingLogTail } from "./core/training.js";
 import { classifyProcessFailure, executorFor, mergeEvaluatorResult, parseMetricOutput, prepareExperimentEnvironment, prepareWorkerHome, safeWorkerEnvironment, sessionBusEnvironment, validateRunMetrics } from "./core/executors.js";
 import { rankFinalCandidates, runCampaignFinalize, type FinalCandidate } from "./core/finalize.js";
 import { packEvidence } from "./core/evidence-pack.js";
@@ -66,6 +66,11 @@ import { preserveInterruptedImplementation, captureImplementationSnapshot, captu
 import { captureEnvironment } from "./core/environment.js";
 import { planPreflightCommands, formatPreflightReport, type PreflightCommand, type PreflightCommandResult } from "./core/preflight-plan.js";
 import { ensureWorktree, worktreeBasePath } from "./core/worktree.js";
+import { assessBudget, initSoftBudget, resolveBudgetSettings, syncSoftBudget, type SoftBudgetState } from "./core/budget-policy.js";
+import { collectHandoff, handoffPath, finalReportPath, progressCounters, readCycleHistory, readHandoff, topOpenPriorScore, writeHandoff } from "./core/handoff.js";
+import { resumeFromHandoff } from "./core/handoff-resume.js";
+import { championEnvironment, runNotify, type NotifyEvent } from "./core/hooks.js";
+import { gracefulShutdown, installTerminationHandlers, resumeAllSuspendedTraining, suspendInFlightTraining, suspendJobsThatDoNotFit } from "./core/shutdown.js";
 import { registerDaemon } from "./daemon-cli.js";
 import { compareRuns } from "./core/statistics.js";
 import { createToolTraceRecorder, evaluateTrajectory, providerActivityFailureClass, researchToolFailureClass, semanticAuditTraceEvidence, type TrajectoryEvent } from "./core/trajectories.js";
@@ -5950,12 +5955,29 @@ research
       throw new Error("Resumed campaign route differs from its saved runtime policy. Only an explicit autonomy-only override is supported; provider, model, effort, lanes, budgets, limit policy, and executor remain fixed.");
     }
     const releaseLease = await acquireCliControllerLease(mode, resumeRequested ? savedCampaign?.startedAt : undefined);
-    let campaign: { goal: string; goalSetId: string; budgetMinutes: number; gpuBudgetHours: number; stopCondition: string; startedAt: string; status: "running" | "paused" | "completed"; pausedAt?: string; pausedDurationMinutes?: number; triggerContext?: { eventType: string; eventCreatedAt: string }; routineId?: string; runtime: CampaignRuntimeConfig; runtimeFingerprint: string; autoExecuteExperiments: boolean } & Partial<CampaignCheckpoint> = resumeRequested && savedCampaign && savedCampaign.status !== "completed"
+    let campaign: { goal: string; goalSetId: string; budgetMinutes: number; gpuBudgetHours: number; stopCondition: string; startedAt: string; status: "running" | "paused" | "completed"; pausedAt?: string; pausedDurationMinutes?: number; triggerContext?: { eventType: string; eventCreatedAt: string }; routineId?: string; runtime: CampaignRuntimeConfig; runtimeFingerprint: string; autoExecuteExperiments: boolean; softBudget?: SoftBudgetState; windDown?: { startedAt: string; reasons: string[]; earlyFinish?: boolean }; finishedAt?: string; budgetExhausted?: boolean } & Partial<CampaignCheckpoint> = resumeRequested && savedCampaign && savedCampaign.status !== "completed"
       ? { ...resumeCampaign({ goal: savedCampaign.goal ?? options.goal, budgetMinutes: savedCampaign.budgetMinutes ?? budget, stopCondition: savedCampaign.stopCondition ?? options.stop, startedAt: savedCampaign.startedAt ?? new Date(started).toISOString(), status: savedCampaign.status === "paused" ? "paused" : "running", pausedAt: savedCampaign.pausedAt, pausedDurationMinutes: savedCampaign.pausedDurationMinutes, runtime: savedRuntime ?? runtime, runtimeFingerprint: savedCampaign.runtimeFingerprint ?? campaignRuntimeFingerprint(savedRuntime ?? runtime) }), goalSetId: typeof savedCampaign.goalSetId === "string" && savedCampaign.goalSetId.trim() ? savedCampaign.goalSetId : phaseGoalSetId(savedCampaign.goal ?? options.goal, mode), gpuBudgetHours, status: "running", ...(savedCampaign.triggerContext ? { triggerContext: savedCampaign.triggerContext } : {}), ...(routineId ? { routineId } : {}), runtime, runtimeFingerprint: campaignRuntimeFingerprint(runtime), autoExecuteExperiments: savedCampaign.autoExecuteExperiments === true || autonomy !== "safe" }
       : (() => { const startedAt = new Date(started).toISOString(); return { goal: options.goal, goalSetId: phaseGoalSetId(options.goal, mode, startedAt), budgetMinutes: budget, gpuBudgetHours, stopCondition: options.stop, startedAt, status: "running" as const, ...(triggerContext ? { triggerContext } : {}), ...(routineId ? { routineId } : {}), runtime, runtimeFingerprint: campaignRuntimeFingerprint(runtime), autoExecuteExperiments: autonomy !== "safe" }; })();
     // Resumes must continue against the durable total, not Commander’s default
     // 4-hour option injected by `challenge resume` / `research resume`.
+    // Soft budget: the requested budget is a TARGET. campaign.budgetMinutes becomes the hard ceiling, so every legacy
+    // budget check below is the ceiling; the target/wind-down logic lives in budgetBoundary().
+    const budgetSettings = resolveBudgetSettings(adapter.config.budget);
+    if (campaign.status !== "completed") {
+      const savedSoft = campaign.softBudget;
+      let soft = savedSoft ? syncSoftBudget(savedSoft, campaign.budgetMinutes, budgetSettings) : initSoftBudget({ budgetMinutes: campaign.budgetMinutes, agentTokenBudget: campaign.runtime.agentTokenBudget }, budgetSettings);
+      const tokenTarget = campaign.runtime.agentTokenBudget && campaign.runtime.agentTokenBudget > 0 ? campaign.runtime.agentTokenBudget : undefined;
+      if (tokenTarget !== soft.targetTokens) soft = { ...soft, targetTokens: tokenTarget, ceilingTokens: tokenTarget ? Math.round(tokenTarget * (budgetSettings.mode === "hard" ? 1 : budgetSettings.tokenCeilingFraction)) : undefined };
+      campaign = { ...campaign, softBudget: soft, budgetMinutes: soft.ceilingMinutes };
+      if (resumeRequested && !campaign.windDown) {
+        const resumedJobs = resumeAllSuspendedTraining(root);
+        if (resumedJobs.length) { const jobStore = new ResearchStore(statePath); jobStore.appendEvent("training.resumed_after_suspend", { jobs: resumedJobs }); jobStore.close(); console.log(`Resumed ${resumedJobs.length} suspended training job(s) from their checkpoints: ${resumedJobs.join(", ")}`); }
+      }
+    }
     budget = campaign.budgetMinutes;
+    const notifyEvent = (event: NotifyEvent, payload: unknown): void => { runNotify(adapter.config.notify, event, payload, { root, stateDirectory }); };
+    const shutdownContext = { root, stateDirectory, statePath };
+    installTerminationHandlers(shutdownContext, { notify: adapter.config.notify });
     if (!resumeRequested) {
       const campaignStore = new ResearchStore(statePath);
       const suspended = campaignStore.pauseTasksForOtherCampaigns(campaign.startedAt);
@@ -5974,6 +5996,159 @@ research
     const objective = `${campaign.goal}. Stop condition: ${campaign.stopCondition}`;
     const campaignGoalSetId = campaign.goalSetId;
     let cycle = resumeRequested ? nextCampaignCycle(savedCheckpoint) : 0;
+    const WIND_DOWN_GUIDANCE = "\n\nWIND-DOWN: the campaign is closing. Do NOT propose new hypotheses or training jobs and do not start new families. Only finish in-flight experiments, evaluate trained outputs that just completed, and replicate or confirm the current champion. Anything new is deferred to the handoff.";
+    const sleepMs = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+    /** Closing steps: independently confirm the champion if needed, then holdout the champion and the top near-misses. */
+    const runClosingSteps = async (): Promise<{ confirmed?: string; holdouts: string[]; skipped?: string }> => {
+      const result: { confirmed?: string; holdouts: string[]; skipped?: string } = { holdouts: [] };
+      if (campaignRemainingMs({ ...campaign, startedAt: campaign.startedAt }) <= 0) return { ...result, skipped: "budget ceiling already reached" };
+      const metricName = adapter.config.metric.name;
+      const direction = adapter.config.metric.direction;
+      const store = new ResearchStore(statePath);
+      let championId: string | undefined;
+      try { championId = championExperimentIds(store, campaign.startedAt).at(-1); } finally { store.close(); }
+      if (!championId) return { ...result, skipped: "no champion" };
+      // 1. Independent confirmation.
+      const confirmStore = new ResearchStore(statePath);
+      const alreadyConfirmed = confirmStore.eventsByType("experiment.autonomous.replication.completed").some((event) => { const p = event.payload as { parentId?: string; independent?: boolean }; return p.parentId === championId && p.independent !== false; });
+      const championEntry = confirmStore.experiments().find((entry) => entry.id === championId);
+      confirmStore.close();
+      const parentManifest = championEntry ? ExperimentManifestSchema.safeParse(championEntry.payload) : undefined;
+      if (!alreadyConfirmed && parentManifest?.success) {
+        const plan = planReplication(adapter.config, { environment: parentManifest.data.resources.environment, bootstrapSeed: resolveRatchetPolicy(adapter.config.ratchet).bootstrapSeed });
+        const replication = createReplicationManifest(parentManifest.data, adapter.config, plan);
+        const setupStore = new ResearchStore(statePath);
+        setupStore.saveExperiment({ id: replication.id, payload: { ...replication, status: "proposed", replicationOf: championId, automatic: true, closing: true, replicationPlan: plan, executionPlan: createExecutionPlan(replication) } });
+        setupStore.saveEdge({ id: `edge_${replication.id}_${championId}`, fromId: replication.id, toId: championId, relation: "replicates", confidence: 1, evidenceIds: [] });
+        setupStore.appendEvent("replication.manifest.created", { parentId: championId, replicationId: replication.id, automatic: true, closing: true, plan });
+        setupStore.close();
+        console.log(`Wind-down · confirming champion ${championId} with independent replication ${replication.id}`);
+        const run = await runCampaignExperiment(root, replication.id, "all", campaignRemainingMs({ ...campaign, startedAt: campaign.startedAt }));
+        const doneStore = new ResearchStore(statePath);
+        doneStore.appendEvent(run.exitCode === 0 ? "experiment.autonomous.replication.completed" : "experiment.autonomous.replication.failed", { parentId: championId, replicationId: replication.id, exitCode: run.exitCode, independent: plan.independent, closing: true, stdout: run.stdout.slice(-2000), stderr: run.stderr.slice(-2000) });
+        doneStore.close();
+        result.confirmed = replication.id;
+      }
+      // 2. Closing holdouts: champion + top near-misses.
+      const holdoutCommand = adapter.config.evaluator.holdoutCommand;
+      if (holdoutCommand) {
+        const ledger = readImprovementLedger(stateDirectory).filter((entry) => !entry.campaignStartedAt || entry.campaignStartedAt === campaign.startedAt);
+        const near = [...new Set(ledger.filter((entry) => entry.stage === "full" && !entry.accepted && typeof entry.improvement === "number" && entry.improvement > 0 && entry.experimentId !== championId).sort((a, b) => (b.improvement ?? 0) - (a.improvement ?? 0)).map((entry) => entry.experimentId))].slice(0, budgetSettings.mode === "soft" ? (adapter.config.budget?.closingNearMisses ?? 3) : 0);
+        const original = (() => { const s2 = new ResearchStore(statePath); try { return s2.eventsByType("experiment.holdout.completed").filter((e) => (e.payload as { experimentId?: string }).experimentId === "original").map((e) => (e.payload as { metric?: number | null }).metric).find((m) => typeof m === "number"); } finally { s2.close(); } })();
+        let championHoldout: number | undefined;
+        for (const [index, id] of [championId, ...near].entries()) {
+          const holdStore = new ResearchStore(statePath);
+          const already = holdStore.eventsByType("experiment.holdout.closing").some((e) => (e.payload as { experimentId?: string }).experimentId === id && e.createdAt >= campaign.startedAt);
+          const experiment = holdStore.experiments().find((entry) => entry.id === id)?.payload as { worktreePath?: string; hypothesisId?: string } | undefined;
+          const hypothesisPayload = experiment?.hypothesisId ? holdStore.hypotheses().find((entry) => entry.id === experiment.hypothesisId)?.payload : undefined;
+          const environment = experiment?.worktreePath ? safeWorkerEnvironment({ ...(adapter.config.execution?.environment ?? {}), ...experimentEnvironmentFor(holdStore, id), HOME: prepareWorkerHome(experiment.worktreePath) }) : undefined;
+          holdStore.close();
+          if (already || !experiment?.worktreePath || !environment || !existsSync(experiment.worktreePath) || campaignRemainingMs({ ...campaign, startedAt: campaign.startedAt }) <= 0) continue;
+          const cwd = join(experiment.worktreePath, relative(root, adapter.workspacePath(root)));
+          const metric = await holdoutMetricFor(cwd, commandForCandidate(holdoutCommand, hypothesisPayload), environment, metricName, adapter.config.evaluatorTimeoutMinutes);
+          if (index === 0) championHoldout = metric;
+          const reference = index === 0 ? original : championHoldout ?? original;
+          const record = new ResearchStore(statePath);
+          record.appendEvent("experiment.holdout.closing", { experimentId: id, metric: metric ?? null, reference: reference ?? null, kept: holdoutAllows(metric, reference, direction), role: index === 0 ? "champion" : "near-miss" });
+          record.close();
+          result.holdouts.push(id);
+        }
+      }
+      return result;
+    };
+    /** Finish the campaign after the closing steps: completed, finalize runs after the loop, handoff is written there. */
+    const closeOut = async (kind: "wind-down" | "early-finish"): Promise<"break"> => {
+      const closing = await runClosingSteps();
+      const finishedAt = new Date().toISOString();
+      campaign = { ...campaign, status: "completed", finishedAt, pausedAt: undefined };
+      const closeStore = new ResearchStore(statePath);
+      closeStore.saveCampaign(campaign);
+      closeStore.setSchedulerState({ status: "idle", mode, currentStep: "campaign-terminal" });
+      closeStore.appendEvent("research.campaign.wound_down", { cycle, kind, closing, reasons: campaign.windDown?.reasons ?? [] });
+      closeStore.close();
+      campaign = recordCampaignCheckpoint(campaign, mode, cycle, "campaign-terminal");
+      console.log(`Campaign ${kind === "early-finish" ? "finished early" : "wound down"}: ${(campaign.windDown?.reasons ?? []).join("; ")}`);
+      return "break";
+    };
+    /** The soft-budget gate, evaluated before every cycle. */
+    const budgetBoundary = async (): Promise<"continue" | "break"> => {
+      const soft = campaign.softBudget;
+      if (!soft) return "continue";
+      advanceTraining(root);
+      const elapsed = campaignElapsedMinutes(campaign);
+      const store = new ResearchStore(statePath);
+      let jobs: Array<{ experimentId: string; status: string; etaMinutes: number | null }>;
+      let assessment: ReturnType<typeof assessBudget>;
+      try {
+        store.appendEvent("budget.cycle.snapshot", { campaignStartedAt: campaign.startedAt, cycle, at: new Date().toISOString(), ...progressCounters(stateDirectory, root, campaign.startedAt) });
+        jobs = trainingBriefs(root).map((brief) => ({ experimentId: brief.experimentId, status: brief.status, etaMinutes: brief.etaMinutes }));
+        assessment = assessBudget({ settings: budgetSettings, state: soft, elapsedMinutes: elapsed, tokensUsed: campaignAgentTokens(store.eventsByType("research.agent.usage"), campaign.startedAt), history: readCycleHistory(store, campaign.startedAt), jobs, topPriorScore: topOpenPriorScore(store, campaign.startedAt), windDownActive: Boolean(campaign.windDown) });
+      } finally { store.close(); }
+      if (assessment.action === "continue") {
+        if (assessment.slideToFraction !== undefined) {
+          const slid: SoftBudgetState = { ...soft, windDownFraction: assessment.slideToFraction, slides: [...soft.slides, { at: new Date().toISOString(), elapsedMinutes: Math.round(elapsed), toFraction: assessment.slideToFraction, reasons: assessment.extendReasons }] };
+          campaign = { ...campaign, softBudget: slid };
+          const slideStore = new ResearchStore(statePath);
+          slideStore.saveCampaign(campaign);
+          slideStore.appendEvent("research.campaign.budget.extended", { mode, source: "auto-slide", reasons: assessment.extendReasons, windDownFraction: assessment.slideToFraction, projectedEndMinutes: Math.round(assessment.projectedEndMinutes), ceilingMinutes: soft.ceilingMinutes });
+          slideStore.close();
+          console.log(`Budget · target reached but progress continues; wind-down slid to ${(assessment.slideToFraction * 100).toFixed(0)}% of target (${assessment.extendReasons.join("; ")}). Hard ceiling ${soft.ceilingMinutes} min.`);
+          notifyEvent("budget-extended", { reasons: assessment.extendReasons, windDownFraction: assessment.slideToFraction, ceilingMinutes: soft.ceilingMinutes });
+        }
+        return "continue";
+      }
+      if (assessment.action === "stop-at-ceiling") {
+        // The only hard stop. Jobs are suspended with resume tokens, never killed.
+        const suspended = suspendInFlightTraining(root, `budget ceiling: ${assessment.reasons[0]}`);
+        campaign = pauseCampaignForBudget(campaign);
+        const ceilingStore = new ResearchStore(statePath);
+        ceilingStore.saveCampaign(campaign);
+        ceilingStore.setSchedulerState({ status: "paused", mode, currentStep: "budget-exhausted" });
+        ceilingStore.appendEvent("research.campaign.budget_exhausted", { cycle, reason: assessment.reasons[0], ceiling: true, suspendedJobs: suspended, objectiveMet: false, checkpointPreserved: true, resumeWith: "evidra resume --from-handoff --extend <duration>" });
+        ceilingStore.close();
+        campaign = recordCampaignCheckpoint(campaign, mode, cycle, "campaign-terminal");
+        console.log(`Budget ceiling reached (${assessment.reasons[0]}); ${suspended.length} training job(s) suspended with resume tokens.`);
+        return "break";
+      }
+      if (assessment.action === "early-finish") {
+        campaign = { ...campaign, windDown: { startedAt: new Date().toISOString(), reasons: assessment.reasons, earlyFinish: true } };
+        const earlyStore = new ResearchStore(statePath);
+        earlyStore.saveCampaign(campaign);
+        earlyStore.appendEvent("research.campaign.early_finish", { cycle, diagnosis: assessment.stagnation?.diagnosis, cycles: assessment.stagnation?.cycles });
+        earlyStore.close();
+        notifyEvent("wind-down-start", { early: true, reasons: assessment.reasons });
+        suspendJobsThatDoNotFit(root, jobs, elapsed, soft.ceilingMinutes);
+        return closeOut("early-finish");
+      }
+      // wind-down
+      if (!campaign.windDown) {
+        campaign = { ...campaign, windDown: { startedAt: new Date().toISOString(), reasons: assessment.reasons }, softBudget: { ...soft, windDownStartedAt: new Date().toISOString() } };
+        const windStore = new ResearchStore(statePath);
+        windStore.saveCampaign(campaign);
+        windStore.appendEvent("research.campaign.wind_down.started", { cycle, reasons: assessment.reasons, usedFraction: assessment.usedFraction, projectedEndMinutes: Math.round(assessment.projectedEndMinutes) });
+        windStore.close();
+        console.log(`Wind-down started: ${assessment.reasons.join("; ")}. No new hypotheses or training; in-flight work finishes, then closing steps.`);
+        notifyEvent("wind-down-start", { reasons: assessment.reasons, usedFraction: assessment.usedFraction });
+        writeHandoff({ ...shutdownContext, reason: "wind-down" });
+      }
+      const split = suspendJobsThatDoNotFit(root, jobs, elapsed, soft.ceilingMinutes);
+      if (split.suspended.length) console.log(`Wind-down · suspended ${split.suspended.join(", ")} (ETA does not fit before the ceiling); resume tokens are in the handoff.`);
+      const pendingStore = new ResearchStore(statePath);
+      const waiting = pendingStore.experiments().filter((entry) => (entry.payload as { status?: unknown }).status === "training").map((entry) => String((entry.payload as { parent?: unknown }).parent ?? entry.id));
+      pendingStore.close();
+      const uncollected = waiting.filter((owner) => { const job = readTraining(root, owner); return job?.status === "completed" || job?.status === "failed"; });
+      if (!split.kept.length && !uncollected.length) return closeOut("wind-down");
+      if (split.kept.length && !uncollected.length) {
+        // Idle-wait for a fitting job to finish without burning director turns.
+        console.log(`Wind-down · waiting for ${split.kept.join(", ")} (ETA fits before the ceiling).`);
+        while (campaignRemainingMs({ ...campaign, startedAt: campaign.startedAt }) > 0) {
+          await sleepMs(30_000);
+          advanceTraining(root);
+          if (split.kept.some((id) => { const status = readTraining(root, id)?.status; return status !== "queued" && status !== "running"; })) break;
+        }
+      }
+      return "continue";
+    };
     campaignLoop: do {
       campaign = recordCampaignCheckpoint(campaign, mode, cycle, "cycle-start");
       const directive = await waitForControllerDirective(
@@ -6012,6 +6187,7 @@ research
       // inspecting the workspace, or rerunning a challenge baseline. This is
       // especially important after resume: a campaign can be reopened after
       // its budget expired while the previous controller was offline.
+      if (await budgetBoundary() === "break") break;
       if (campaignRemainingMs({ ...campaign, startedAt: campaign.startedAt }) <= 0) {
         campaign = pauseCampaignForBudget(campaign);
         const expiredStore = new ResearchStore(statePath);
@@ -6628,7 +6804,7 @@ research
       // Name the concrete unmet gate criteria (and operator commands) every
       // cycle so the director and critic do not loop on generic inspection.
       const phaseGateGuidance = phaseGoal ? formatPhaseGateGuidance(phaseGoal.phase, phaseGateSnapshot(store, phaseGoal, mode)) : "";
-      const cycleObjective = allocatedObjective + guidanceText + literatureBenchmarkGuidance + evolutionGuidance + rubricGuidance + steeringGuidance + progressGuidance + cadence.guidance + phaseGateGuidance + verificationRuntimeGuidance(adapter.config.evaluator.command)
+      const cycleObjective = allocatedObjective + guidanceText + literatureBenchmarkGuidance + evolutionGuidance + rubricGuidance + steeringGuidance + progressGuidance + cadence.guidance + phaseGateGuidance + verificationRuntimeGuidance(adapter.config.evaluator.command) + (campaign.windDown ? WIND_DOWN_GUIDANCE : "")
         + (hasPlaceholderEvaluator(adapter.config) ? `\n\n${PLACEHOLDER_EVALUATOR_GUIDANCE}` : "")
         + (goalProgress.pivotRequired ? "\n\nPLATEAU: the champion has stopped improving. Propose structurally different families (a new representation, mechanism, or objective), not more tuning of the current one." : "");
       const researchSources = latestSourcePayloads(store.sources(), 12, cycleObjective, store);
@@ -6776,7 +6952,7 @@ research
       const recordAgentUsage = (usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteInputTokens?: number; reasoningOutputTokens?: number } | undefined, provider: string, model: string, role: string, attribution?: AgentUsageAttribution): void => {
         const usageStore = new ResearchStore(statePath);
         usageStore.appendEvent("research.agent.usage", { cycle, campaignStartedAt: campaign.startedAt, role, provider, model, ...(attribution ?? {}), inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens, cachedInputTokens: usage?.cachedInputTokens, cacheWriteInputTokens: usage?.cacheWriteInputTokens, reasoningOutputTokens: usage?.reasoningOutputTokens });
-        const agentTokenBudget = campaign.runtime.agentTokenBudget ?? 0;
+        const agentTokenBudget = campaign.softBudget?.ceilingTokens ?? campaign.runtime.agentTokenBudget ?? 0;
         const usedTokens = agentTokenBudget > 0 ? campaignAgentTokens(usageStore.eventsByType("research.agent.usage"), campaign.startedAt) : 0;
         usageStore.close();
         if (agentTokenBudget > 0 && usedTokens >= agentTokenBudget) {
@@ -7592,6 +7768,12 @@ research
       };
       await collectTrainedExperiments();
       const executePortfolioCandidate = async (portfolioCandidate: (typeof executionCandidates)[number]): Promise<void> => {
+        if (campaign.windDown) {
+          const deferStore = new ResearchStore(statePath);
+          deferStore.appendEvent("research.winddown.hypothesis_deferred", { cycle, hypothesisId: portfolioCandidate.id, note: "wind-down: no new hypotheses are executed; kept in the handoff queue" });
+          deferStore.close();
+          return;
+        }
         // Every worker owns its SQLite handle. Parallel candidates must never
         // close or mutate the controller's shared cycle handle.
         const decisionStore = new ResearchStore(statePath);
@@ -7934,6 +8116,21 @@ research
       if (terminal) break;
     } while (true);
     if (mode === "challenge") await finalizeCampaign(adapter);
+    // Autonomous close-out: leave nothing dangling and package everything for whoever comes next.
+    {
+      const endStore = new ResearchStore(statePath);
+      const endCampaign = endStore.campaign() as { status?: string; windDown?: { earlyFinish?: boolean } } | undefined;
+      const endStep = endStore.schedulerState().currentStep;
+      endStore.close();
+      const atCeiling = endStep === "budget-exhausted" || endStep === "agent-token-budget";
+      const finished = endCampaign?.status === "completed";
+      if (atCeiling || finished) suspendInFlightTraining(root, atCeiling ? "budget ceiling" : "campaign finished");
+      const reason = atCeiling ? "ceiling" : endCampaign?.windDown?.earlyFinish ? "early-finish" : endCampaign?.windDown ? "wind-down" : finished ? "completed" : "paused";
+      const written = writeHandoff({ ...shutdownContext, reason });
+      if (written.handoff) console.log(`Handoff written: ${handoffPath(stateDirectory)} · ${finalReportPath(stateDirectory)}`);
+      if (finished) notifyEvent("campaign-finished", { reason, champion: written.handoff?.champion?.experimentId ?? null, submissionCandidate: written.handoff?.champion?.submissionCandidate ?? false });
+      else if (atCeiling) notifyEvent("blocked-on-human", { reason, resume: "evidra resume --from-handoff --extend <duration>" });
+    }
   });
 
 function experimentEnvironmentFor(store: ResearchStore, experimentId: string): Record<string, string> {
@@ -8001,7 +8198,7 @@ async function finalizeCampaign(adapter: ReturnType<typeof activeCompetition>): 
       timeoutMs: (adapter.config.submission?.finalizeTimeoutMinutes ?? 120) * 60_000,
       // Rebuild with exactly the environment the chosen experiment was evaluated under (arms and
       // ablations are often configured through it), not just the manifest defaults.
-      environment: safeWorkerEnvironment({ ...(adapter.config.execution?.environment ?? {}), ...experimentEnvironmentFor(store, candidate.experimentId), HOME: prepareWorkerHome(candidate.worktreePath) }),
+      environment: safeWorkerEnvironment({ ...(adapter.config.execution?.environment ?? {}), ...experimentEnvironmentFor(store, candidate.experimentId), HOME: prepareWorkerHome(candidate.worktreePath), ...championEnvironment({ root, stateDirectory, experimentId: candidate.experimentId, workspaceDir: join(candidate.worktreePath, relative(root, adapter.workspacePath(root))), trainOwnerId: ((store.experiments().find((entry) => entry.id === candidate.experimentId)?.payload as { parent?: string } | undefined)?.parent) }) }),
       run: (cmd, cwd, timeoutMs, environment) => runProcess(cmd, cwd, timeoutMs, streamProcessOutput, undefined, environment),
     });
     console.log(record.exitCode === 0 ? `Finalize completed · ${join(stateDirectory, "final", "final.json")}` : `Finalize failed (exit ${record.exitCode}) · ${record.stderrTail.slice(-400)}`);
@@ -8772,7 +8969,29 @@ trainingCommand.command("advance").description("Start queued jobs, resume vanish
   for (const state of advanceTraining(root)) console.log(`${state.experimentId}  ${state.status}`);
 });
 trainingCommand.command("log <experimentId>").option("--lines <n>", "tail length", "40").description("Tail of a training job log").action((experimentId: string, options: { lines: string }) => { console.log(trainingLogTail(root, experimentId, Number(options.lines) || 40)); });
+trainingCommand.command("resume <experimentId>").description("Re-queue a suspended training job; it restarts from its checkpoint").action((experimentId: string) => { const state = resumeSuspendedTraining(root, experimentId); console.log(state ? `${experimentId}: ${state.status}` : `No training job ${experimentId}.`); });
 trainingCommand.command("cancel <experimentId>").description("Stop a training job and mark it cancelled").action((experimentId: string) => { const state = cancelTraining(root, experimentId); console.log(state ? `${experimentId}: ${state.status}` : `No training job ${experimentId}.`); });
+
+program.command("handoff").description("Write .sota/HANDOFF.json and .sota/FINAL_REPORT.md from the durable state (champion, evidence, jobs, open hypotheses, next 5 actions)")
+  .option("--print", "print the report instead of only the paths").option("--json", "with --print, print HANDOFF.json").option("--reason <reason>", "recorded reason", "manual")
+  .action((options: { print?: boolean; json?: boolean; reason: string }) => {
+    const written = writeHandoff({ root, stateDirectory, statePath, reason: options.reason });
+    if (!written.handoff) throw new Error(`Could not write the handoff: ${written.error}`);
+    if (options.print) console.log(options.json ? JSON.stringify(written.handoff, null, 2) : readFileSync(finalReportPath(stateDirectory), "utf8"));
+    else console.log(`${handoffPath(stateDirectory)}\n${finalReportPath(stateDirectory)}`);
+  });
+program.command("resume").description("Continue a campaign from its handoff alone")
+  .option("--from-handoff", "read .sota/HANDOFF.json, resume suspended training jobs, reopen the campaign and start the controller").option("--extend <duration>", "add time to the budget (for example 2h) when the campaign ended on its ceiling or by wind-down").option("--dry-run", "show the plan only")
+  .action(async (options: { fromHandoff?: boolean; extend?: string; dryRun?: boolean }) => {
+    if (!options.fromHandoff) throw new Error("Use `evidra resume --from-handoff`. (Per-mode resume: `evidra challenge resume`.)");
+    const plan = resumeFromHandoff({ stateDirectory, statePath, extendMinutes: options.extend ? durationMinutes(options.extend) : undefined, dryRun: options.dryRun });
+    console.log(`Handoff ${plan.handoff.writtenAt} (${plan.handoff.reason})\nSuspended jobs ${options.dryRun ? "to resume" : "resumed"}: ${plan.resumedJobs.join(", ") || "none"}\nCampaign: ${plan.campaignActions.join("; ") || "unchanged"}\nStart command: evidra ${plan.command.join(" ")}`);
+    if (options.dryRun) return;
+    const script = process.argv[1];
+    if (!script) throw new Error("Unable to locate the Evidra CLI entrypoint.");
+    const result = await runProcess([process.execPath, script, ...plan.command], root, 7 * 24 * 60 * 60_000, (stream, chunk) => { (stream === "stderr" ? process.stderr : process.stdout).write(chunk); });
+    process.exitCode = result.exitCode;
+  });
 
 const launch = new Command("launch").description("Launch-path safety: preflight the exact launch chain, show or clear a systemic halt, check candidate readiness");
 launch.command("preflight").description("Run the configured no-op preflight through the launch chain now (ignores the cache)").action(async () => {
@@ -9696,6 +9915,7 @@ experiment.command("run")
           }
           if (holdoutPassed) {
             resultStore.appendEvent("experiment.champion.updated", { experimentId: id, runId: result.runId, metric: recorded.metrics[metricName], previousRunId: ratchet.sourceId, previousMetric: ratchetBaselineRun.metrics[metricName] ?? baselineMetric, hypothesisId: manifest.hypothesisId, ratchetMode: ratchetDecision.mode });
+            runNotify(adapter.config.notify, "new-champion", { experimentId: id, metric: recorded.metrics[metricName], previousMetric: ratchetBaselineRun.metrics[metricName] ?? baselineMetric }, { root, stateDirectory });
             recordRatchetStep(true, "keep", ratchetDecision.reason);
             console.log(`New champion: ${metricName} ${ratchetBaselineRun.metrics[metricName] ?? baselineMetric} → ${recorded.metrics[metricName]}; later experiments start from this implementation.`);
           } else {

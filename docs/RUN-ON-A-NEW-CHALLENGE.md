@@ -142,6 +142,44 @@ needs you (budget, operator gate, manual pause) stays paused and shows as BLOCKE
 then `evidra challenge resume` (the daemon attaches to it). Finished experiment worktrees are pruned after 48 h
 (`--worktree-max-age-hours`), keeping the champion lineage. Details: README, "Unattended runs that survive reboots".
 
+## Soft budget, wind-down and handoff
+
+`--budget` (time) and `--agent-token-budget` are **targets**, not cliffs. Optional `competition.json` blocks tune them:
+
+```json
+{
+  "budget": { "mode": "soft", "windDownFraction": 0.85, "ceilingFraction": 1.5, "tokenCeilingFraction": 1.5,
+              "stagnationCycles": 8, "improvementWindow": 3, "closingNearMisses": 3 },
+  "notify": { "command": ["/path/to/notify.sh"] },
+  "submission": { "finalizeCommand": ["python", "build_submission.py"] }
+}
+```
+
+- **Wind-down** starts at `windDownFraction` of the target (time or tokens, whichever is further along). It is progress-aware:
+  while a kept improvement landed in the last `improvementWindow` cycles, or a training job is in flight whose ETA fits before the
+  ceiling, or a high-prior hypothesis (`priorScore >= highPriorScore`) is waiting, the wind-down start slides later (one
+  `slideStepFraction` at a time, each slide recorded as a `research.campaign.budget.extended` event with its reasons).
+- **Ceiling** (`ceilingFraction` of the time target, `tokenCeilingFraction` of the token target) is the only hard stop. At the ceiling,
+  or on an explicit stop, in-flight training jobs are **suspended with a resume token** (checkpoint kept), never killed.
+- **Wind-down** stops executing new hypotheses and new training jobs (they stay in the handoff queue), lets in-flight work finish
+  (jobs that cannot finish before the ceiling are suspended), then runs the closing steps: independent replication of the champion if it
+  has none, a closing holdout on the champion and the top `closingNearMisses` near-misses (events `experiment.holdout.closing`), and
+  `submission.finalizeCommand`. The finalize command runs in the champion's worktree with `EVIDRA_CHAMPION_DIR`,
+  `EVIDRA_CHAMPION_WEIGHTS`, `EVIDRA_CHAMPION_EXPERIMENT` and `EVIDRA_FINAL_DIR`. It must only build artifacts; evidra never submits
+  externally, and `submissionCandidate` in the handoff is true only when the ratchet kept the champion, the holdout did not regress, and
+  validation did not reject it.
+- **Early finish**: if there is no kept result and no resolved evidence for `stagnationCycles` cycles (and no training job that can still
+  finish), the campaign winds down immediately with a written diagnosis even though budget remains.
+- **notify** runs your command with `EVIDRA_EVENT` (`new-champion`, `wind-down-start`, `budget-extended`, `campaign-finished`,
+  `blocked-on-human`), `EVIDRA_PAYLOAD` (JSON), `EVIDRA_HANDOFF`, `EVIDRA_FINAL_REPORT`. Failures are logged to `.sota/notify.log`, never fatal.
+- **Handoff**: `.sota/HANDOFF.json` and `.sota/FINAL_REPORT.md` are written at every wind-down, on SIGTERM/stop (systemd stop),
+  at the ceiling, and on stale-heartbeat takeover. They hold the champion and its evidence (paired CI, holdout), the ledger by technique
+  class (kept / refuted / inconclusive / UNEVALUATED), jobs with exact resume commands, ranked open hypotheses, every candidate
+  artifact path, budget used, and the next 5 actions. `evidra handoff [--print [--json]]` regenerates it;
+  `evidra daemon status` shows the budget (target, used, ceiling, projected end, why it may extend) and whether a handoff exists.
+- **Continue from the handoff alone**: `evidra resume --from-handoff [--extend 2h] [--dry-run]` re-queues suspended jobs from their
+  checkpoints, reopens a campaign that ended by wind-down or at the ceiling, and starts the controller.
+
 ## Gotchas
 - Default autonomy is `safe`: experiments are only proposed ("held by SAFE permissions ... ready for explicit
   approval") and nothing runs unattended. Use `--autonomy fast` for unattended runs (resume can change it).

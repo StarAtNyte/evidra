@@ -9,6 +9,11 @@ import { campaignAgentTokens } from "./core/usage.js";
 import { readImprovementLedger } from "./core/improvement-ledger.js";
 import { championExperimentIds, searchState } from "./core/ratchet.js";
 import { runProcess } from "./core/process.js";
+import { handoffStatusLine, readHandoff, readCycleHistory, topOpenPriorScore, writeHandoff } from "./core/handoff.js";
+import { assessBudget, formatBudgetLine, resolveBudgetSettings, type SoftBudgetState } from "./core/budget-policy.js";
+import { runNotify, type NotifyConfig } from "./core/hooks.js";
+import { suspendInFlightTraining } from "./core/shutdown.js";
+import { trainingBriefs } from "./core/training.js";
 import { worktreeBasePath } from "./core/worktree.js";
 import {
   DEFAULT_DAEMON_CONFIG, HEARTBEAT_INTERVAL_MS, buildStartArgv, championLineage, chooseResumeMode, classifyPause, daemonConfigPath, daemonUnitName,
@@ -18,7 +23,7 @@ import {
 
 export interface DaemonContext { root: string; stateDirectory: string; statePath: string; cliScript: string }
 
-type Campaign = { status?: string; startedAt?: string; budgetMinutes?: number; currentCycle?: number; currentStep?: string; pausedAt?: string; pausedDurationMinutes?: number; runtime?: { agentTokenBudget?: number } };
+type Campaign = { status?: string; startedAt?: string; budgetMinutes?: number; currentCycle?: number; currentStep?: string; pausedAt?: string; pausedDurationMinutes?: number; runtime?: { agentTokenBudget?: number }; softBudget?: SoftBudgetState; windDown?: unknown };
 
 const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const sleep = (ms: number): Promise<void> => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -34,6 +39,14 @@ function unitDirectory(): string { return join(process.env.XDG_CONFIG_HOME ?? jo
 function systemctl(...args: string[]): { status: number; out: string } {
   const result = spawnSync("systemctl", ["--user", ...args], { encoding: "utf8" });
   return { status: result.status ?? 1, out: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
+}
+
+function notifyConfigOf(ctx: DaemonContext): NotifyConfig | undefined {
+  try { const value = (JSON.parse(readFileSync(join(ctx.root, "competition.json"), "utf8")) as { notify?: NotifyConfig }).notify; return value?.command?.length ? value : undefined; } catch { return undefined; }
+}
+
+function budgetSettingsOf(ctx: DaemonContext): ReturnType<typeof resolveBudgetSettings> {
+  try { return resolveBudgetSettings((JSON.parse(readFileSync(join(ctx.root, "competition.json"), "utf8")) as { budget?: never }).budget); } catch { return resolveBudgetSettings(undefined); }
 }
 
 function metricOf(ctx: DaemonContext): { name: string; direction: "maximize" | "minimize" } | undefined {
@@ -73,6 +86,9 @@ async function takeOver(ctx: DaemonContext, killPid: number | undefined, child?:
     await sleep(3000);
     for (const pid of orphans) if (pidAlive(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
   }
+  // Before recovering anything, package the state the dead/hung controller left behind. Training jobs are detached units that
+  // outlive the controller, so they keep running and the new controller simply picks them up.
+  writeHandoff({ root: ctx.root, stateDirectory: ctx.stateDirectory, statePath: ctx.statePath, reason: "takeover" });
   const store = new ResearchStore(ctx.statePath);
   try {
     const campaign = store.campaign() as Campaign | undefined;
@@ -122,10 +138,17 @@ async function runDaemon(ctx: DaemonContext): Promise<void> {
   const shutdown = async (): Promise<void> => {
     if (stopping) return;
     stopping = true; state = "stopping"; beat();
+    const stopRequestedAt = Date.now();
     if (child?.pid && pidAlive(child.pid)) {
       child.kill("SIGTERM");
       for (let i = 0; i < 120 && pidAlive(child.pid); i += 1) await sleep(500);
       if (pidAlive(child.pid)) child.kill("SIGKILL");
+    }
+    // The controller writes its own handoff on SIGTERM; make sure one newer than this stop exists even if it was killed.
+    const existingHandoff = readHandoff(ctx.stateDirectory);
+    if (!existingHandoff || Date.parse(existingHandoff.writtenAt) < stopRequestedAt) {
+      suspendInFlightTraining(ctx.root, "daemon stop", { graceMs: 5000 });
+      writeHandoff({ root: ctx.root, stateDirectory: ctx.stateDirectory, statePath: ctx.statePath, reason: "sigterm" });
     }
     state = "stopped"; beat(); clearInterval(timer); process.exit(0);
   };
@@ -133,7 +156,7 @@ async function runDaemon(ctx: DaemonContext): Promise<void> {
   process.on("SIGINT", () => void shutdown());
   // Interruptible wait that keeps the state visible.
   const wait = async (ms: number): Promise<void> => { const end = Date.now() + ms; while (!stopping && Date.now() < end) await sleep(Math.min(5000, end - Date.now())); };
-  let lastRunMinutes = Number.POSITIVE_INFINITY; let needBackoff = false; let lastPrune = 0; let gaveUp = false;
+  let lastRunMinutes = Number.POSITIVE_INFINITY; let needBackoff = false; let lastPrune = 0; let gaveUp = false; let lastNotifiedBlock = "";
   while (!stopping) {
     if (Date.now() - lastPrune > 3_600_000) {
       lastPrune = Date.now();
@@ -161,7 +184,10 @@ async function runDaemon(ctx: DaemonContext): Promise<void> {
     if (takeover.action === "takeover" || takeover.action === "kill-and-takeover") { log(`takeover: ${takeover.reason}`); state = "takeover"; beat(); await takeOver(ctx, takeover.killPid); }
     if (status === "paused") {
       const pause = classifyPause({ campaignStatus: status, currentStep: snapshot.step, events: snapshot.events });
-      if (pause.kind === "human") { state = "blocked-on-human"; note = pause.reason; beat(); await wait(60_000); continue; }
+      if (pause.kind === "human") {
+        if (lastNotifiedBlock !== pause.reason) { lastNotifiedBlock = pause.reason; runNotify(notifyConfigOf(ctx), "blocked-on-human", { reason: pause.reason }, ctx); }
+        state = "blocked-on-human"; note = pause.reason; beat(); await wait(60_000); continue;
+      }
       log(`recoverable pause: ${pause.reason}`);
     }
     const decision = chooseResumeMode({ campaignStatus: status, hasBaselineEvent: snapshot.hasBaseline });
@@ -203,6 +229,11 @@ async function statusScreen(ctx: DaemonContext, json: boolean): Promise<void> {
       const tokenBudget = campaign.runtime?.agentTokenBudget ?? 0;
       const tokens = campaignAgentTokens(store.eventsByType("research.agent.usage"), campaign.startedAt);
       budget = `${Math.round(elapsed)}/${campaign.budgetMinutes ?? "?"} min${tokenBudget > 0 ? ` · ${tokens}/${tokenBudget} tokens` : ` · ${tokens} tokens`}`;
+      if (campaign.softBudget) {
+        const jobs = trainingBriefs(ctx.root).map((brief) => ({ experimentId: brief.experimentId, etaMinutes: brief.etaMinutes }));
+        const assessment = assessBudget({ settings: budgetSettingsOf(ctx), state: campaign.softBudget, elapsedMinutes: elapsed, tokensUsed: tokens, history: readCycleHistory(store, campaign.startedAt), jobs, topPriorScore: topOpenPriorScore(store, campaign.startedAt), windDownActive: Boolean(campaign.windDown) });
+        budget = formatBudgetLine({ state: campaign.softBudget, elapsedMinutes: elapsed, tokensUsed: tokens, assessment, windDownActive: Boolean(campaign.windDown) });
+      }
     } finally { store.close(); }
   }
   const ledgerRows = readImprovementLedger(ctx.stateDirectory).slice(-5).map((entry) => `#${entry.seq} ${entry.stage.padEnd(7)} ${entry.experimentId} ${entry.accepted ? "ACCEPT" : "reject"} ${entry.improvement == null ? "" : `d=${entry.improvement.toFixed(5)} `}${(entry.title ?? entry.reason).slice(0, 50)}`);
@@ -213,7 +244,7 @@ async function statusScreen(ctx: DaemonContext, json: boolean): Promise<void> {
   else if (beat && !stale) { state = beat.state; detail = beat.note; }
   else if (campaign?.status === "running") { state = "DOWN (campaign marked running, no live daemon)"; detail = `service ${service}`; }
   else { state = campaign ? `stopped (${campaign.status})` : "no campaign"; detail = `service ${service}`; }
-  const view = { unit, state, detail, phase: campaign?.currentStep ?? snapshot.step ?? undefined, cycle: campaign?.currentCycle, ledgerRows, champion, heartbeat: beat ? `${beat.at} (${Math.round((Date.now() - Date.parse(beat.at)) / 1000)}s ago)` : undefined, heartbeatStale: Boolean(beat) && stale, budget, tailCommand: `journalctl --user -u ${unit}.service -f`, pause: campaign?.status === "paused" ? pause : undefined, recoveries: beat?.recoveries };
+  const view = { unit, state, detail, phase: campaign?.currentStep ?? snapshot.step ?? undefined, cycle: campaign?.currentCycle, ledgerRows, champion, heartbeat: beat ? `${beat.at} (${Math.round((Date.now() - Date.parse(beat.at)) / 1000)}s ago)` : undefined, heartbeatStale: Boolean(beat) && stale, budget, handoff: handoffStatusLine(ctx.stateDirectory), tailCommand: `journalctl --user -u ${unit}.service -f`, pause: campaign?.status === "paused" ? pause : undefined, recoveries: beat?.recoveries };
   console.log(json ? JSON.stringify({ ...view, service }, null, 2) : formatStatus(view));
 }
 

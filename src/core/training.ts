@@ -12,7 +12,7 @@ import { tailLines, type FailureEvidence } from "./failure-evidence.js";
  * sees a dead job without an exit code and starts the same command again with EVIDRA_TRAIN_RESUME=1 and the same
  * checkpoint directory. The train command itself is responsible for continuing from its checkpoint.
  */
-export type TrainingStatus = "queued" | "running" | "completed" | "failed";
+export type TrainingStatus = "queued" | "running" | "completed" | "failed" | "suspended";
 
 export interface TrainingSpec {
   experimentId: string;
@@ -50,6 +50,8 @@ export interface TrainingState extends TrainingSpec {
   failure?: { cls: "training" | "resource" | "timeout" | "lost" | "cancelled"; reason: string; outputTail: string };
   /** Path handed to the evaluator through trainOutputEnv once completed. */
   outputPath: string;
+  /** Set while status is "suspended": the job was checkpointed and stopped (ceiling, SIGTERM, takeover) and can be resumed exactly. */
+  suspended?: { at: string; reason: string; resumeToken: string; checkpointDir: string; priorStatus: "queued" | "running"; resumeCommand: string };
 }
 
 export function trainingRoot(root: string): string { return join(root, ".sota", "training"); }
@@ -361,6 +363,43 @@ export function cancelTraining(root: string, id: string, now = new Date()): Trai
   writeFileSync(file(root, id, "cancelled"), "1");
   stopJob(root, state);
   return fail(root, state, "cancelled", "training cancelled by the operator", null, now);
+}
+
+/**
+ * Suspend a queued/running job cleanly: SIGTERM the process group so the train command can write a checkpoint, wait a short
+ * grace period, release the GPU lock and record a resume token. Never marks the job failed; resumeSuspendedTraining() continues it.
+ */
+export function suspendTraining(root: string, id: string, reason: string, options: { now?: Date; graceMs?: number } = {}): TrainingState | undefined {
+  const state = readTraining(root, id);
+  if (!state || (state.status !== "queued" && state.status !== "running")) return state;
+  const now = options.now ?? new Date();
+  const wasRunning = state.status === "running";
+  let spent = state.priorSeconds;
+  if (wasRunning) {
+    spent = trainingElapsedSeconds(state, now.getTime());
+    stopJob(root, state);
+    const deadline = Date.now() + (options.graceMs ?? 20_000);
+    while (Date.now() < deadline && jobAlive(root, state)) spawnSync("sleep", ["0.25"]);
+  }
+  const suspended: TrainingState = {
+    ...state, status: "suspended", priorSeconds: spent,
+    suspended: { at: now.toISOString(), reason, resumeToken: `${state.experimentId}@attempt${state.attempts}`, checkpointDir: state.checkpointDir, priorStatus: wasRunning ? "running" : "queued", resumeCommand: `evidra training resume ${state.experimentId}` },
+  };
+  delete suspended.attemptStartedAt;
+  save(root, suspended);
+  if (state.gpu) releaseGpu(root, state.experimentId);
+  return suspended;
+}
+
+/** Put a suspended job back in the queue; the next advanceTraining() restarts it with EVIDRA_TRAIN_RESUME=1 from its checkpoint. */
+export function resumeSuspendedTraining(root: string, id: string): TrainingState | undefined {
+  const state = readTraining(root, id);
+  if (!state || state.status !== "suspended") return state;
+  const { suspended: _suspended, ...rest } = state;
+  void _suspended;
+  const queued: TrainingState = { ...rest, status: "queued", maxResumes: state.maxResumes + 1 };
+  save(root, queued);
+  return queued;
 }
 
 /** Failure evidence for a failed job, in the shape the ledger and the director already use (kind "training", or "resource" for memory kills). */

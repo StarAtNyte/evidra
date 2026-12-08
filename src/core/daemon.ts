@@ -291,6 +291,7 @@ export interface StatusView {
   heartbeat?: string;
   heartbeatStale?: boolean;
   budget?: string;
+  handoff?: string;
   tailCommand: string;
   pause?: { kind: PauseKind; reason: string };
   recoveries?: number;
@@ -305,6 +306,7 @@ export function formatStatus(view: StatusView): string {
     `champion   ${view.champion ?? "none yet"}`,
     `heartbeat  ${view.heartbeat ?? "never"}${view.heartbeatStale ? " (STALE)" : ""}`,
     `budget     ${view.budget ?? "-"}`,
+    `handoff    ${view.handoff ?? "none yet"}`,
     "last ledger rows",
     ...(view.ledgerRows.length ? view.ledgerRows.map((row) => `  ${row}`) : ["  (none)"]),
     `tail       ${view.tailCommand}`,
