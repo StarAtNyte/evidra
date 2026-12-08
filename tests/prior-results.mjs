@@ -87,6 +87,8 @@ test("summaries: negatives cool a class down, transferred positives prioritise",
   assert.equal(byClass.tree_ensemble.cooldown, true);
   assert.equal(byClass.calibration_scoring.cooldown, false);
   assert.equal(byClass.routing_gating.cooldown, false);
+  const mixed = summarizePrior([...neg(4), { ...neg(1)[0], id: "p", outcome: "positive" }]).find((s) => s.techniqueClass === "tree_ensemble");
+  assert.equal(mixed.cooldown, true, "an untransferred dev gain does not lift the cooldown");
   assert.equal(byClass.routing_gating.prioritised, true);
   const brief = priorBrief(records);
   assert.equal(brief.kind, "prior_results");

@@ -376,7 +376,7 @@ export function summarizePrior(records: readonly PriorRecord[], policy: PriorPol
   return [...byClass.values()].map((summary) => ({
     ...summary,
     prioritised: summary.transferred > 0,
-    cooldown: summary.transferred === 0 && summary.positive === 0 && summary.negative >= policy.minNegatives,
+    cooldown: summary.transferred === 0 && summary.negative >= policy.minNegatives && summary.negative > summary.positive,
   })).sort((left, right) => right.negative - left.negative || left.techniqueClass.localeCompare(right.techniqueClass));
 }
 
